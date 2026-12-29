@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Sa Bàn 3D Liệt Quốc – Thế Cục Quỷ Cốc Tử</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header Bar -->
+    <header class="top-bar">
+      <div class="brand-group">
+        <button id="btn-toggle-sidebar" class="icon-btn" type="button" title="Ẩn/hiện bảng điều khiển">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
+            <line x1="3" y1="6" x2="21" y2="6" />
+            <line x1="3" y1="12" x2="21" y2="12" />
+            <line x1="3" y1="18" x2="21" y2="18" />
+          </svg>
+        </button>
+        <div class="brand-text">
+          <h1>Sa Bàn 3D Liệt Quốc</h1>
+          <span class="brand-sub">Thế Cục Quỷ Cốc Tử · Địa hình 3D thật &amp; biên giới Chiến Quốc</span>
+        </div>
+        <div id="active-badge" class="active-badge" title="Mốc thời gian đang xem">362–351 TCN · Tập 1–4</div>
+      </div>
+
+      <div class="toolbar-right">
+        <div class="search-wrap">
+          <svg class="search-icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="11" cy="11" r="7" />
+            <line x1="20" y1="20" x2="16.2" y2="16.2" />
+          </svg>
+          <input
+            id="search-input"
+            type="text"
+            autocomplete="off"
+            placeholder="Tìm Bành Thành, Tuy Dương, Hình Sơn, Việt..."
+            aria-label="Tìm thành trì, cửa ải hoặc nước"
+          />
+          <button id="search-clear" class="search-clear hidden" type="button" title="Xóa tìm kiếm">×</button>
+          <div id="search-results" class="search-results hidden"></div>
+        </div>
+
+        <button id="btn-hypso" class="tool-btn" type="button" title="Đổi màu địa hình xanh → đỏ theo độ cao núi">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M3 19l6-10 4 6 3-4 5 8H3z" />
+          </svg>
+          <span>Màu độ cao</span>
+        </button>
+
+        <button id="btn-flag-mode" class="tool-btn" type="button" title="Bật/tắt cắm cờ 3D thủ công">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M5 3v18" />
+            <path d="M5 4h11l-2.5 4L16 12H5" />
+          </svg>
+          <span>Cắm cờ</span>
+        </button>
+
+        <div class="layers-menu-wrap">
+          <button id="btn-layers" class="tool-btn" type="button" title="Bật/tắt các lớp hiển thị">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2">
+              <polygon points="12 2 2 7 12 12 22 7 12 2" />
+              <polyline points="2 12 12 17 22 12" />
+              <polyline points="2 17 12 22 22 17" />
+            </svg>
+            <span>Lớp</span>
+          </button>
+          <div id="layers-popover" class="layers-popover hidden">
+            <div class="popover-title">Lớp bản đồ 3D</div>
+            <label><input type="checkbox" data-layer="hypsometric" /> Màu độ cao núi (xanh → đỏ)</label>
+            <label><input type="checkbox" data-layer="borders" checked /> Lãnh thổ &amp; biên giới</label>
+            <label><input type="checkbox" data-layer="stateLabels" checked /> Tên nước</label>
+            <label><input type="checkbox" data-layer="places" checked /> Thành trì &amp; cửa ải</label>
+            <label><input type="checkbox" data-layer="walls" checked /> Trường Thành cổ (chặn hướng)</label>
+            <label><input type="checkbox" data-layer="roads" checked /> Đường lớn qua ải</label>
+            <label><input type="checkbox" data-layer="rivers" checked /> Sông cổ (Hoàng Hà, Trường Giang...)</label>
+            <label><input type="checkbox" data-layer="flags" checked /> Cờ 3D đã cắm</label>
+            <label><input type="checkbox" data-layer="modernNames" /> Địa danh hiện đại</label>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <!-- Main Body -->
+    <div class="workspace">
+      <!-- Left Collapsible Sidebar -->
+      <aside id="sidebar" class="sidebar">
+        <!-- Section 1: Chronological Border Eras -->
+        <section class="side-section era-section">
+          <div class="section-head">
+            <span class="section-title">Biên giới theo mốc thời gian</span>
+          </div>
+          <div id="era-list" class="era-list" role="list"></div>
+          <div class="era-nav">
+            <button id="btn-prev-era" class="nav-btn" type="button" title="Mốc trước (←)">← Trước</button>
+            <button id="btn-fit-era" class="nav-btn nav-mid" type="button" title="Phóng vào vùng trọng tâm">Trọng tâm</button>
+            <button id="btn-next-era" class="nav-btn" type="button" title="Mốc sau (→)">Tiếp →</button>
+          </div>
+          <div id="era-note-box" class="era-note-box"></div>
+        </section>
+
+        <!-- Section 2: Manual 3D Flag Board -->
+        <section class="side-section flag-section">
+          <div class="section-head">
+            <span class="section-title">Cắm cờ 3D (thủ công)</span>
+            <span id="flag-count" class="flag-count">0 cờ</span>
+          </div>
+
+          <button id="btn-sidebar-flag" class="primary-btn full-btn" type="button">
+            + Bắt đầu cắm cờ lên sa bàn
+          </button>
+
+          <div class="flag-config">
+            <div class="config-label">Chọn phe cắm cờ</div>
+            <div id="faction-picker" class="faction-picker"></div>
+
+            <div class="flag-input-row">
+              <input
+                id="flag-label-input"
+                type="text"
+                maxlength="32"
+                placeholder="Tên cờ / tướng (để trống = tự đặt)"
+                aria-label="Tên cờ hoặc tướng lĩnh"
+              />
+            </div>
+
+            <label class="connect-check">
+              <input id="chk-connect-flags" type="checkbox" checked />
+              <span>Nối cung 3D theo thứ tự cờ cùng phe</span>
+            </label>
+          </div>
+
+          <div id="flag-list" class="flag-list"></div>
+
+          <div class="flag-footer">
+            <span class="flag-hint">Chuột trái: xoay · Chuột phải: kéo · Cuộn: zoom</span>
+            <button id="btn-clear-flags" class="text-danger-btn" type="button">Xóa hết</button>
+          </div>
+        </section>
+      </aside>
+
+      <!-- 3D Viewport -->
+      <main id="map-container" class="map-container">
+        <canvas id="three-canvas"></canvas>
+        <div id="labels-overlay" class="labels-overlay"></div>
+
+        <!-- Live 3D Compass Rose (click to reset North-up) -->
+        <button id="compass-btn" class="compass-btn" type="button" title="La bàn (bấm để xoay hướng Bắc lên trên)">
+          <svg id="compass-dial" viewBox="0 0 80 80" width="66" height="66" aria-hidden="true">
+            <circle cx="40" cy="40" r="34" fill="rgba(252,249,242,0.92)" stroke="#8b734f" stroke-width="1.6" />
+            <circle cx="40" cy="40" r="28" fill="none" stroke="#c3b191" stroke-width="0.9" />
+            <polygon points="40,11 45,40 40,35 35,40" fill="#8b2e24" />
+            <polygon points="40,69 45,40 40,45 35,40" fill="#4f4234" />
+            <polygon points="11,40 40,35 35,40 40,45" fill="#7c6b54" />
+            <polygon points="69,40 40,35 45,40 40,45" fill="#7c6b54" />
+            <circle cx="40" cy="40" r="3" fill="#fcf9f2" stroke="#4f4234" stroke-width="1.2" />
+            <text x="40" y="9.2" text-anchor="middle" font-size="8.5" font-weight="700" fill="#8b2e24" font-family="Georgia,serif">B</text>
+            <text x="40" y="77.2" text-anchor="middle" font-size="7.5" font-weight="700" fill="#5b4d3e" font-family="Georgia,serif">N</text>
+            <text x="74.5" y="42.5" text-anchor="middle" font-size="7.5" font-weight="700" fill="#5b4d3e" font-family="Georgia,serif">Đ</text>
+            <text x="5.5" y="42.5" text-anchor="middle" font-size="7.5" font-weight="700" fill="#5b4d3e" font-family="Georgia,serif">T</text>
+          </svg>
+        </button>
+
+        <!-- Mode Banner -->
+        <div id="mode-banner" class="mode-banner hidden">
+          <span id="mode-banner-text"></span>
+          <button id="mode-banner-close" type="button">Xong</button>
+        </div>
+
+        <!-- Floating Inspector Card -->
+        <aside id="inspector" class="inspector hidden" aria-live="polite">
+          <div class="inspector-header">
+            <div>
+              <div id="insp-kind" class="insp-kind"></div>
+              <h3 id="insp-title" class="insp-title"></h3>
+              <div id="insp-sub" class="insp-sub"></div>
+            </div>
+            <button id="insp-close" class="mini-icon-btn" type="button" title="Đóng (Esc)">×</button>
+          </div>
+          <div id="insp-body" class="inspector-body"></div>
+        </aside>
+
+        <!-- Bottom-Left Legend -->
+        <div id="legend" class="legend">
+          <div class="legend-head">
+            <span>Chú giải sa bàn 3D</span>
+            <button id="btn-toggle-legend" class="mini-icon-btn" type="button" title="Thu gọn/mở chú giải">−</button>
+          </div>
+          <div id="legend-body" class="legend-body">
+            <div class="legend-row">
+              <span class="leg-sym leg-capital"></span><span>Kinh đô</span>
+              <span class="leg-sym leg-fortress"></span><span>Thành lớn</span>
+              <span class="leg-sym leg-pass"></span><span>Cửa ải</span>
+              <span class="leg-sym leg-battle"></span><span>Chiến trường</span>
+              <span class="leg-sym leg-special"></span><span>Quỷ Cốc</span>
+            </div>
+            <div class="legend-row legend-lines">
+              <span class="leg-item">
+                <svg width="22" height="10" viewBox="0 0 22 10"><line x1="0" y1="5" x2="22" y2="5" stroke="#4a3a2b" stroke-width="1.8" stroke-dasharray="4 3" opacity="0.75" /></svg>Biên giới
+              </span>
+              <span class="leg-item">
+                <svg width="22" height="10" viewBox="0 0 22 10">
+                  <line x1="0" y1="5" x2="22" y2="5" stroke="#f7ebd4" stroke-width="4" />
+                  <line x1="0" y1="5" x2="22" y2="5" stroke="#a65a1e" stroke-width="2.1" />
+                </svg>Đường lớn qua ải
+              </span>
+              <span class="leg-item">
+                <svg width="24" height="10" viewBox="0 0 24 10">
+                  <line x1="0" y1="6" x2="24" y2="6" stroke="#42362d" stroke-width="3.2" />
+                  <line x1="1" y1="3.5" x2="23" y2="3.5" stroke="#42362d" stroke-width="2.6" stroke-dasharray="3 3" />
+                </svg>Trường Thành
+              </span>
+              <span class="leg-item">
+                <svg width="20" height="10" viewBox="0 0 20 10"><line x1="0" y1="5" x2="20" y2="5" stroke="#347b9e" stroke-width="2.4" /></svg>Sông ngòi
+              </span>
+            </div>
+            <div id="hypso-legend" class="hypso-legend hidden">
+              <div class="hypso-bar"></div>
+              <div class="hypso-ticks">
+                <span>0m (Đồng bằng)</span>
+                <span>700m</span>
+                <span>1500m</span>
+                <span>3000m+ (Núi cao)</span>
+              </div>
+            </div>
+            <div class="legend-attr">Địa hình: SRTM/Terrarium · Biên giới: Jiangshan Atlas &amp; historical-basemaps</div>
+          </div>
+        </div>
+
+        <!-- Bottom-Right 3D Camera Controls -->
+        <div class="map-controls">
+          <button id="btn-view-mode" class="ctrl-btn ctrl-text" type="button" title="Đổi góc nhìn 3D nghiêng / 2D thẳng">Góc 3D</button>
+          <button id="btn-zoom-in" class="ctrl-btn" type="button" title="Phóng to (+)">+</button>
+          <button id="btn-zoom-out" class="ctrl-btn" type="button" title="Thu nhỏ (-)">−</button>
+          <button id="btn-reset-view" class="ctrl-btn ctrl-text" type="button" title="Về toàn cảnh sa bàn">Toàn đồ</button>
+        </div>
+
+        <!-- Hover Tooltip -->
+        <div id="tooltip" class="tooltip hidden"></div>
+      </main>
+    </div>
+  </div>
+
+  <script src="lib/three.min.js"></script>
+  <script src="lib/OrbitControls.js"></script>
+  <script src="data/terrain_grid.js"></script>
+  <script src="data/polities_geo.js"></script>
+  <script src="data/geography.js"></script>
+  <script src="data/borders.js"></script>
+  <script src="data/places.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
