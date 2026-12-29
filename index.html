@@ -25,7 +25,7 @@
           <h1>Sa Bàn 3D Liệt Quốc</h1>
           <span class="brand-sub">Thế Cục Quỷ Cốc Tử · Địa hình 3D thật &amp; biên giới Chiến Quốc</span>
         </div>
-        <div id="active-badge" class="active-badge" title="Mốc thời gian đang xem">362–351 TCN · Tập 1–4</div>
+        <div id="active-badge" class="active-badge" title="Mốc thời gian đang xem">375–331 TCN · Giai đoạn 1</div>
       </div>
 
       <div class="toolbar-right">
@@ -78,7 +78,7 @@
             <label><input type="checkbox" data-layer="walls" checked /> Trường Thành cổ (chặn hướng)</label>
             <label><input type="checkbox" data-layer="roads" checked /> Đường lớn qua ải</label>
             <label><input type="checkbox" data-layer="rivers" checked /> Sông cổ (Hoàng Hà, Trường Giang...)</label>
-            <label><input type="checkbox" data-layer="flags" checked /> Cờ 3D đã cắm</label>
+            <label><input type="checkbox" data-layer="flags" checked /> Cờ &amp; mũi tên tiến công</label>
             <label><input type="checkbox" data-layer="modernNames" /> Địa danh hiện đại</label>
           </div>
         </div>
@@ -92,7 +92,7 @@
         <!-- Section 1: Chronological Border Eras -->
         <section class="side-section era-section">
           <div class="section-head">
-            <span class="section-title">Biên giới theo mốc thời gian</span>
+            <span class="section-title">Biên giới theo khoảng thời gian</span>
           </div>
           <div id="era-list" class="era-list" role="list"></div>
           <div class="era-nav">
@@ -106,12 +106,12 @@
         <!-- Section 2: Manual 3D Flag Board -->
         <section class="side-section flag-section">
           <div class="section-head">
-            <span class="section-title">Cắm cờ 3D (thủ công)</span>
+            <span class="section-title">Cắm cờ &amp; mũi tên tiến công</span>
             <span id="flag-count" class="flag-count">0 cờ</span>
           </div>
 
           <button id="btn-sidebar-flag" class="primary-btn full-btn" type="button">
-            + Bắt đầu cắm cờ lên sa bàn
+            + Cắm cờ &amp; hướng tiến công
           </button>
 
           <div class="flag-config">
@@ -128,10 +128,7 @@
               />
             </div>
 
-            <label class="connect-check">
-              <input id="chk-connect-flags" type="checkbox" checked />
-              <span>Nối cung 3D theo thứ tự cờ cùng phe</span>
-            </label>
+            <div class="flag-tip">Bấm cắm cờ → chọn điểm đích để vẽ mũi tên. Kéo đầu mũi tên trên sa bàn để đổi hướng.</div>
           </div>
 
           <div id="flag-list" class="flag-list"></div>
@@ -148,7 +145,7 @@
       <main id="map-container" class="map-container">
         <canvas id="three-canvas"></canvas>
         <div id="labels-overlay" class="labels-overlay"></div>
-        <button id="mobile-era-pill" class="mobile-era-pill" type="button" title="Chọn mốc thời gian">362–351 TCN · Tập 1–4 ▾</button>
+        <button id="mobile-era-pill" class="mobile-era-pill" type="button" title="Chọn mốc thời gian">375–331 TCN · Giai đoạn 1 ▾</button>
 
         <!-- Live 3D Compass Rose (click to reset North-up) -->
         <button id="compass-btn" class="compass-btn" type="button" title="La bàn (bấm để xoay hướng Bắc lên trên)">

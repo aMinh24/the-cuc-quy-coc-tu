@@ -10,7 +10,7 @@
   var ERAS = window.QCT_BORDER_ERAS;
   var PLACES = window.QCT_PLACES;
 
-  var FLAG_STORAGE_KEY = "qct_manual_flags_v1";
+  var FLAG_STORAGE_KEY = "qct_manual_flags_v2";
   var FLAG_FACTIONS = ["qin", "wei", "qi", "chu", "zhao", "han", "yan", "yue", "other"];
   var OTHER_FACTION = { id: "other", name: "Khác", hanzi: "軍", route: "#2b2219", fill: "#d8cfc0" };
 
@@ -22,12 +22,38 @@
   var placeById = {};
   PLACES.forEach(function (p) { placeById[p.id] = p; });
 
+  function sanitizeArrow(ar) {
+    if (!ar || typeof ar !== "object") return null;
+    var toLat = Number(ar.toLat);
+    var toLon = Number(ar.toLon);
+    if (!isFinite(toLat) || !isFinite(toLon)) return null;
+    var curve = Number(ar.curve);
+    if (!isFinite(curve)) curve = 0;
+    curve = Math.max(-100, Math.min(100, Math.round(curve)));
+    return { toLat: toLat, toLon: toLon, curve: curve };
+  }
+
   function loadFlags() {
     try {
       var raw = localStorage.getItem(FLAG_STORAGE_KEY);
       if (!raw) return [];
       var arr = JSON.parse(raw);
-      return Array.isArray(arr) ? arr : [];
+      if (!Array.isArray(arr)) return [];
+      var clean = [];
+      for (var i = 0; i < arr.length; i++) {
+        var f = arr[i];
+        if (!f || !isFinite(Number(f.lat)) || !isFinite(Number(f.lon))) continue;
+        clean.push({
+          id: String(f.id || ("f_" + Date.now() + "_" + i)),
+          faction: FLAG_FACTIONS.indexOf(f.faction) !== -1 ? f.faction : "qin",
+          label: String(f.label || "Cờ quân"),
+          lat: Number(f.lat),
+          lon: Number(f.lon),
+          placeId: f.placeId || null,
+          arrow: sanitizeArrow(f.arrow)
+        });
+      }
+      return clean;
     } catch (e) {
       return [];
     }
@@ -47,12 +73,15 @@
     hoveredRiverId: null,
     hoveredLakeId: null,
     hoveredWallId: null,
+    hoveredArrowFlagId: null,
     selectedStateId: null,
     selectedPlaceId: null,
     selectedFlagId: null,
     flagMode: false,
+    aimingFlagId: null,
+    aimPreviewLatLon: null,
+    draggingArrowFlagId: null,
     flagFaction: "qin",
-    connectSameFaction: true,
     flags: loadFlags(),
     is3DAngle: true,
     layers: {
@@ -159,7 +188,7 @@
   (function buildHoleFreeLandElev() {
     var arr = new Float32Array(TERRAIN.elev.length);
     var unionGeoms = [];
-    ["snap_a1", "snap_b"].forEach(function (sk) {
+    Object.keys(POLITIES.snapshots).forEach(function (sk) {
       var snap = POLITIES.snapshots[sk];
       if (!snap) return;
       Object.keys(snap).forEach(function (sid) {
@@ -275,6 +304,10 @@
     return null;
   }
 
+  var SMOOTH_ROADS = (GEO.roads || []).map(function (rd) {
+    return GEO.chaikinOpen(rd.points, 2);
+  });
+
   var SMOOTH_WALLS = (GEO.walls || []).map(function (wl) {
     return {
       id: wl.id,
@@ -359,7 +392,6 @@
   var btnSidebarFlag = document.getElementById("btn-sidebar-flag");
   var factionPicker = document.getElementById("faction-picker");
   var flagLabelInput = document.getElementById("flag-label-input");
-  var chkConnectFlags = document.getElementById("chk-connect-flags");
   var flagList = document.getElementById("flag-list");
   var flagCount = document.getElementById("flag-count");
   var btnClearFlags = document.getElementById("btn-clear-flags");
@@ -418,10 +450,28 @@
   camera.position.set(0, 92, 74);
 
   var renderer = new THREE.WebGLRenderer({ canvas: canvasEl, antialias: true, powerPreference: "high-performance" });
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, isMobileView() ? 1.5 : 2));
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, isMobileView() ? 1.5 : 1.75));
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.shadowMap.autoUpdate = false;
+  renderer.shadowMap.needsUpdate = true;
   renderer.outputEncoding = THREE.sRGBEncoding;
+
+  var viewW = 1;
+  var viewH = 1;
+  var dirtyRender = true;
+  var lastCamPos = new THREE.Vector3(NaN, NaN, NaN);
+  var lastCamTarget = new THREE.Vector3(NaN, NaN, NaN);
+  var lastCompassDeg = NaN;
+
+  function requestRender() {
+    dirtyRender = true;
+  }
+
+  function markShadowDirty() {
+    renderer.shadowMap.needsUpdate = true;
+    dirtyRender = true;
+  }
 
   var controls = new THREE.OrbitControls(camera, renderer.domElement);
   controls.enableDamping = true;
@@ -440,8 +490,8 @@
   var dirLight = new THREE.DirectionalLight(0xfff0d4, 0.95);
   dirLight.position.set(-48, 72, 36);
   dirLight.castShadow = true;
-  dirLight.shadow.mapSize.width = isMobileView() ? 1024 : 2048;
-  dirLight.shadow.mapSize.height = isMobileView() ? 1024 : 2048;
+  dirLight.shadow.mapSize.width = isMobileView() ? 1024 : 1536;
+  dirLight.shadow.mapSize.height = isMobileView() ? 1024 : 1536;
   dirLight.shadow.camera.near = 10;
   dirLight.shadow.camera.far = 200;
   dirLight.shadow.camera.left = -70;
@@ -499,7 +549,12 @@
   }
   terrainGeo.computeVertexNormals();
 
-  // Dynamic 2048x1632 texture draped onto 3D terrain (zero z-fighting!)
+  // Dynamic 2048x1632 texture draped onto 3D terrain (two-layer cache: static base + hover overlay)
+  var staticCanvas = document.createElement("canvas");
+  staticCanvas.width = TEX_W;
+  staticCanvas.height = TEX_H;
+  var staticCtx = staticCanvas.getContext("2d");
+
   var texCanvas = document.createElement("canvas");
   texCanvas.width = TEX_W;
   texCanvas.height = TEX_H;
@@ -588,7 +643,7 @@
 
   var terrainTex = new THREE.CanvasTexture(texCanvas);
   terrainTex.encoding = THREE.sRGBEncoding;
-  terrainTex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+  terrainTex.anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy());
 
   var terrainMat = new THREE.MeshStandardMaterial({
     map: terrainTex,
@@ -620,166 +675,203 @@
     }
   }
 
-  // Redraw crisp 2048x1632 texture whenever era, selection, hover, or layers change
-  function redrawTerrainTexture() {
-    texCtx.clearRect(0, 0, TEX_W, TEX_H);
-    texCtx.drawImage(state.layers.hypsometric ? hypsoCanvas : baseCanvas, 0, 0);
+  // Two-layer cached terrain texture: heavy static redraw only when era/selection/layers change;
+  // fast hover-only composite when mouse hovers over states/rivers/lakes/walls.
+  var STATE_DRAW_ORDER = ["chu", "qin", "zhao", "yan", "qi", "wei", "han", "shu", "ba", "yiqu", "yue", "song", "lu", "zhongshan", "zhou"];
+
+  function drawStateShape(ctx, sid, feat, st, isHypso, isSel, isHov) {
+    ctx.save();
+    traceGeomOnCtx(ctx, feat.geometry);
+    ctx.fillStyle = st.fill;
+    ctx.globalAlpha = isHypso
+      ? (isSel ? 0.42 : (isHov ? 0.24 : 0.16))
+      : (isSel ? 0.72 : (isHov ? 0.30 : 0.48));
+    ctx.fill("evenodd");
+
+    // Soft inner border tint
+    ctx.lineJoin = "round";
+    ctx.lineCap = "round";
+    ctx.strokeStyle = st.border;
+    ctx.globalAlpha = isSel ? 0.35 : (isHov ? 0.26 : 0.16);
+    ctx.lineWidth = isSel ? 7 : 4.5;
+    ctx.stroke();
+
+    // Lighter subtle dashed state border
+    ctx.setLineDash(isSel ? [12, 6] : [10, 7]);
+    ctx.strokeStyle = isSel ? "#781b12" : "#4a3a2b";
+    ctx.globalAlpha = isSel ? 0.92 : (isHypso ? 0.72 : (isHov ? 0.75 : 0.56));
+    ctx.lineWidth = isSel ? 2.8 : (isHov ? 2.2 : 1.7);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawLakePath(ctx, lk, isHovLk) {
+    var pts = lk.points;
+    ctx.save();
+    ctx.beginPath();
+    for (var i = 0; i < pts.length; i++) {
+      var lpt = lonLatToTex(pts[i][1], pts[i][0]);
+      if (i === 0) ctx.moveTo(lpt[0], lpt[1]);
+      else ctx.lineTo(lpt[0], lpt[1]);
+    }
+    ctx.closePath();
+    ctx.fillStyle = isHovLk ? "rgba(116, 220, 255, 0.72)" : "rgba(62, 150, 184, 0.44)";
+    ctx.fill();
+    ctx.lineJoin = "round";
+    ctx.strokeStyle = isHovLk ? "rgba(142, 232, 255, 0.96)" : "rgba(225, 244, 250, 0.58)";
+    ctx.lineWidth = isHovLk ? 7.5 : 4.2;
+    ctx.stroke();
+    ctx.strokeStyle = isHovLk ? "#0e8ad4" : "#347b9e";
+    ctx.lineWidth = isHovLk ? 3.2 : 1.9;
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawRiverPath(ctx, rv, isHovRv) {
+    var smooth = rv.points;
+    ctx.save();
+    ctx.beginPath();
+    for (var i = 0; i < smooth.length; i++) {
+      var pt = lonLatToTex(smooth[i][1], smooth[i][0]);
+      if (i === 0) ctx.moveTo(pt[0], pt[1]);
+      else ctx.lineTo(pt[0], pt[1]);
+    }
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    ctx.strokeStyle = isHovRv ? "rgba(128, 226, 255, 0.94)" : "rgba(225, 244, 250, 0.55)";
+    ctx.lineWidth = isHovRv ? (rv.width >= 2.5 ? 12.0 : 8.2) : (rv.width >= 2.5 ? 7.2 : 4.2);
+    ctx.stroke();
+    ctx.strokeStyle = isHovRv ? "#0e8ad4" : "#347b9e";
+    ctx.lineWidth = isHovRv ? (rv.width >= 2.5 ? 6.0 : 3.8) : (rv.width >= 2.5 ? 4.4 : 2.4);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawWallPath(ctx, wl, isHovW) {
+    var smooth = wl.points;
+    ctx.save();
+    ctx.beginPath();
+    for (var i = 0; i < smooth.length; i++) {
+      var wpt = lonLatToTex(smooth[i][1], smooth[i][0]);
+      if (i === 0) ctx.moveTo(wpt[0], wpt[1]);
+      else ctx.lineTo(wpt[0], wpt[1]);
+    }
+    ctx.lineCap = "butt";
+    ctx.lineJoin = "round";
+    ctx.strokeStyle = isHovW ? "rgba(255, 222, 130, 0.95)" : "rgba(250, 244, 232, 0.85)";
+    ctx.lineWidth = isHovW ? 11.5 : 8.2;
+    ctx.stroke();
+    ctx.strokeStyle = isHovW ? "#8b241a" : "#44372d";
+    ctx.lineWidth = isHovW ? 6.2 : 4.8;
+    ctx.stroke();
+    ctx.setLineDash([4.5, 4.5]);
+    ctx.strokeStyle = isHovW ? "#ffe9ad" : "#efe3cd";
+    ctx.lineWidth = isHovW ? 2.6 : 2.1;
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function rebuildStaticTerrainTexture() {
+    staticCtx.clearRect(0, 0, TEX_W, TEX_H);
+    staticCtx.drawImage(state.layers.hypsometric ? hypsoCanvas : baseCanvas, 0, 0);
 
     var era = getActiveEra();
     var snap = POLITIES.snapshots[era.snapshot];
     var isHypso = !!state.layers.hypsometric;
 
-    // 1. Historical Polity Territory Fills & Crisp Solid Borders
+    // 1. Historical Polity Territory Fills & Crisp Borders
     if (state.layers.borders && snap) {
-      var drawOrder = ["chu", "qin", "zhao", "yan", "qi", "wei", "han", "shu", "ba", "yiqu", "yue", "song", "lu", "zhongshan", "zhou"];
-      drawOrder.forEach(function (sid) {
+      STATE_DRAW_ORDER.forEach(function (sid) {
         var feat = snap[sid];
         var st = STATES[sid];
         if (!feat || !st) return;
-
-        var isSel = state.selectedStateId === sid;
-        var isHov = state.hoveredStateId === sid;
-
-        texCtx.save();
-        traceGeomOnCtx(texCtx, feat.geometry);
-        texCtx.fillStyle = st.fill;
-        texCtx.globalAlpha = isHypso
-          ? (isSel ? 0.42 : (isHov ? 0.34 : 0.16))
-          : (isSel ? 0.72 : (isHov ? 0.65 : 0.48));
-        texCtx.fill("evenodd");
-
-        // Soft inner border tint
-        texCtx.lineJoin = "round";
-        texCtx.lineCap = "round";
-        texCtx.strokeStyle = st.border;
-        texCtx.globalAlpha = isSel ? 0.35 : 0.16;
-        texCtx.lineWidth = isSel ? 7 : 4.5;
-        texCtx.stroke();
-
-        // Lighter subtle dashed state border
-        texCtx.setLineDash(isSel ? [12, 6] : [10, 7]);
-        texCtx.strokeStyle = isSel ? "#781b12" : "#4a3a2b";
-        texCtx.globalAlpha = isSel ? 0.92 : (isHypso ? 0.72 : 0.56);
-        texCtx.lineWidth = isSel ? 2.8 : 1.7;
-        texCtx.stroke();
-        texCtx.restore();
+        drawStateShape(staticCtx, sid, feat, st, isHypso, state.selectedStateId === sid, false);
       });
     }
 
-    // 2. Historical Lakes & Marshes + Smooth Water Rivers (highlighted when hovered)
+    // 2. Historical Lakes & Marshes + Smooth Water Rivers
     if (state.layers.rivers) {
-      SMOOTH_LAKES.forEach(function (lk) {
-        var pts = lk.points;
-        var isHovLk = state.hoveredLakeId === lk.id;
-        texCtx.save();
-        texCtx.beginPath();
-        for (var i = 0; i < pts.length; i++) {
-          var lpt = lonLatToTex(pts[i][1], pts[i][0]);
-          if (i === 0) texCtx.moveTo(lpt[0], lpt[1]);
-          else texCtx.lineTo(lpt[0], lpt[1]);
-        }
-        texCtx.closePath();
-        texCtx.fillStyle = isHovLk ? "rgba(116, 220, 255, 0.72)" : "rgba(62, 150, 184, 0.44)";
-        texCtx.fill();
-        texCtx.lineJoin = "round";
-        texCtx.strokeStyle = isHovLk ? "rgba(142, 232, 255, 0.96)" : "rgba(225, 244, 250, 0.58)";
-        texCtx.lineWidth = isHovLk ? 7.5 : 4.2;
-        texCtx.stroke();
-        texCtx.strokeStyle = isHovLk ? "#0e8ad4" : "#347b9e";
-        texCtx.lineWidth = isHovLk ? 3.2 : 1.9;
-        texCtx.stroke();
-        texCtx.restore();
-      });
+      SMOOTH_LAKES.forEach(function (lk) { drawLakePath(staticCtx, lk, false); });
+      SMOOTH_RIVERS.forEach(function (rv) { drawRiverPath(staticCtx, rv, false); });
+    }
 
-      SMOOTH_RIVERS.forEach(function (rv) {
-        var smooth = rv.points;
-        var isHovRv = state.hoveredRiverId === rv.id;
-        texCtx.save();
-        texCtx.beginPath();
+    // 3. Major Trunk Roads / Military Pass Corridors (precomputed SMOOTH_ROADS)
+    if (state.layers.roads && SMOOTH_ROADS.length) {
+      SMOOTH_ROADS.forEach(function (smooth) {
+        staticCtx.save();
+        staticCtx.beginPath();
         for (var i = 0; i < smooth.length; i++) {
           var pt = lonLatToTex(smooth[i][1], smooth[i][0]);
-          if (i === 0) texCtx.moveTo(pt[0], pt[1]);
-          else texCtx.lineTo(pt[0], pt[1]);
+          if (i === 0) staticCtx.moveTo(pt[0], pt[1]);
+          else staticCtx.lineTo(pt[0], pt[1]);
         }
-        texCtx.lineCap = "round";
-        texCtx.lineJoin = "round";
-
-        // Soft riverbank sheen (brighter cyan aura on hover)
-        texCtx.strokeStyle = isHovRv ? "rgba(128, 226, 255, 0.94)" : "rgba(225, 244, 250, 0.55)";
-        texCtx.lineWidth = isHovRv ? (rv.width >= 2.5 ? 12.0 : 8.2) : (rv.width >= 2.5 ? 7.2 : 4.2);
-        texCtx.stroke();
-
-        // Solid deep water channel
-        texCtx.strokeStyle = isHovRv ? "#0e8ad4" : "#347b9e";
-        texCtx.lineWidth = isHovRv ? (rv.width >= 2.5 ? 6.0 : 3.8) : (rv.width >= 2.5 ? 4.4 : 2.4);
-        texCtx.stroke();
-        texCtx.restore();
+        staticCtx.lineCap = "round";
+        staticCtx.lineJoin = "round";
+        staticCtx.strokeStyle = "rgba(249, 240, 220, 0.78)";
+        staticCtx.lineWidth = 4.6;
+        staticCtx.stroke();
+        staticCtx.strokeStyle = "#a65a1e";
+        staticCtx.globalAlpha = 0.9;
+        staticCtx.lineWidth = 2.2;
+        staticCtx.stroke();
+        staticCtx.restore();
       });
     }
 
-    // 3. Major Trunk Roads / Military Pass Corridors (Quan Đạo)
-    if (state.layers.roads && GEO.roads) {
-      GEO.roads.forEach(function (rd) {
-        var smooth = GEO.chaikinOpen(rd.points, 2);
-        texCtx.save();
-        texCtx.beginPath();
-        for (var i = 0; i < smooth.length; i++) {
-          var pt = lonLatToTex(smooth[i][1], smooth[i][0]);
-          if (i === 0) texCtx.moveTo(pt[0], pt[1]);
-          else texCtx.lineTo(pt[0], pt[1]);
-        }
-        texCtx.lineCap = "round";
-        texCtx.lineJoin = "round";
-
-        // Pale roadbed casing so roads stay crisp over both parchment & hypsometric red/green
-        texCtx.strokeStyle = "rgba(249, 240, 220, 0.78)";
-        texCtx.lineWidth = 4.6;
-        texCtx.stroke();
-
-        // Warm ochre-brown highway line
-        texCtx.strokeStyle = "#a65a1e";
-        texCtx.globalAlpha = 0.9;
-        texCtx.lineWidth = 2.2;
-        texCtx.stroke();
-        texCtx.restore();
-      });
-    }
-
-    // 4. Historical Warring States Great Walls (Crenulated stone rampart with watchtower ticks)
+    // 4. Historical Warring States Great Walls
     if (state.layers.walls && SMOOTH_WALLS.length) {
-      SMOOTH_WALLS.forEach(function (wl) {
-        var smooth = wl.points;
-        var isHovW = state.hoveredWallId === wl.id;
-        texCtx.save();
-        texCtx.beginPath();
-        for (var i = 0; i < smooth.length; i++) {
-          var wpt = lonLatToTex(smooth[i][1], smooth[i][0]);
-          if (i === 0) texCtx.moveTo(wpt[0], wpt[1]);
-          else texCtx.lineTo(wpt[0], wpt[1]);
+      SMOOTH_WALLS.forEach(function (wl) { drawWallPath(staticCtx, wl, false); });
+    }
+
+    compositeTerrainTexture();
+  }
+
+  function compositeTerrainTexture() {
+    texCtx.clearRect(0, 0, TEX_W, TEX_H);
+    texCtx.drawImage(staticCanvas, 0, 0);
+
+    var era = getActiveEra();
+    var snap = POLITIES.snapshots[era.snapshot];
+    var isHypso = !!state.layers.hypsometric;
+
+    if (state.hoveredStateId && state.layers.borders && snap && snap[state.hoveredStateId]) {
+      var sid = state.hoveredStateId;
+      if (sid !== state.selectedStateId && STATES[sid]) {
+        drawStateShape(texCtx, sid, snap[sid], STATES[sid], isHypso, false, true);
+      }
+    }
+    if (state.hoveredLakeId && state.layers.rivers) {
+      for (var li = 0; li < SMOOTH_LAKES.length; li++) {
+        if (SMOOTH_LAKES[li].id === state.hoveredLakeId) {
+          drawLakePath(texCtx, SMOOTH_LAKES[li], true);
+          break;
         }
-        texCtx.lineCap = "butt";
-        texCtx.lineJoin = "round";
-
-        // Pale rim / hover glow so wall stands out over both parchment & hypsometric red/green
-        texCtx.strokeStyle = isHovW ? "rgba(255, 222, 130, 0.95)" : "rgba(250, 244, 232, 0.85)";
-        texCtx.lineWidth = isHovW ? 11.5 : 8.2;
-        texCtx.stroke();
-
-        // Solid dark stone foundation wall
-        texCtx.strokeStyle = isHovW ? "#8b241a" : "#44372d";
-        texCtx.lineWidth = isHovW ? 6.2 : 4.8;
-        texCtx.stroke();
-
-        // Crenulated battlement merlons along the wall spine
-        texCtx.setLineDash([4.5, 4.5]);
-        texCtx.strokeStyle = isHovW ? "#ffe9ad" : "#efe3cd";
-        texCtx.lineWidth = isHovW ? 2.6 : 2.1;
-        texCtx.stroke();
-        texCtx.restore();
-      });
+      }
+    }
+    if (state.hoveredRiverId && state.layers.rivers) {
+      for (var ri = 0; ri < SMOOTH_RIVERS.length; ri++) {
+        if (SMOOTH_RIVERS[ri].id === state.hoveredRiverId) {
+          drawRiverPath(texCtx, SMOOTH_RIVERS[ri], true);
+          break;
+        }
+      }
+    }
+    if (state.hoveredWallId && state.layers.walls) {
+      for (var wi = 0; wi < SMOOTH_WALLS.length; wi++) {
+        if (SMOOTH_WALLS[wi].id === state.hoveredWallId) {
+          drawWallPath(texCtx, SMOOTH_WALLS[wi], true);
+          break;
+        }
+      }
     }
 
     terrainTex.needsUpdate = true;
+    requestRender();
+  }
+
+  function redrawTerrainTexture(hoverOnly) {
+    if (hoverOnly) compositeTerrainTexture();
+    else rebuildStaticTerrainTexture();
   }
 
   // === 3D MINIATURE LANDMARKS (Capitals, Passes, Fortresses, Battlefields) ===
@@ -849,105 +941,366 @@
       placesGroup3D.add(g);
       placeMeshes.push(g);
     });
+    // Pre-sort once by tier priority to avoid cloning & sorting every frame
+    placeMeshes.sort(function (a, b) {
+      return a.userData.place.tier - b.userData.place.tier;
+    });
+    markShadowDirty();
   }
   build3DPlaces();
 
-  // === 3D MANUAL FLAGS & PARABOLIC MARCHING TUBES ===
+  // === 3D MANUAL FLAGS & CUSTOMIZABLE TERRAIN-HUGGING ATTACK ARROWS ===
   var flagsGroup3D = new THREE.Group();
   scene.add(flagsGroup3D);
+  var previewArrowGroup = new THREE.Group();
+  scene.add(previewArrowGroup);
   var flagMeshes = [];
+  var arrowHandleMeshes = [];
 
   var geoPole = new THREE.CylinderGeometry(0.06, 0.08, 2.2, 8);
+  var geoPoleBase = new THREE.CylinderGeometry(0.28, 0.34, 0.14, 12);
   var geoPennant = new THREE.ConeGeometry(0.55, 1.25, 3);
   geoPennant.rotateZ(-Math.PI / 2);
+  var geoFinial = new THREE.SphereGeometry(0.12, 8, 8);
+  var geoSelRing = new THREE.RingGeometry(0.52, 0.78, 24);
+  geoSelRing.rotateX(-Math.PI / 2);
+  var geoHandleRing = new THREE.RingGeometry(0.46, 0.68, 20);
+  geoHandleRing.rotateX(-Math.PI / 2);
+  var geoHandleRingActive = new THREE.RingGeometry(0.58, 0.92, 24);
+  geoHandleRingActive.rotateX(-Math.PI / 2);
+  var geoHitSphere = new THREE.SphereGeometry(1.35, 8, 8);
+
   var matPole = new THREE.MeshStandardMaterial({ color: 0x241a12, roughness: 0.5 });
+  var matSelRing = new THREE.MeshBasicMaterial({ color: 0x8b2e24, side: THREE.DoubleSide });
+  var matHandleRing = new THREE.MeshBasicMaterial({ color: 0xfdf8ee, side: THREE.DoubleSide, transparent: true, opacity: 0.85, depthTest: false });
+  var matHandleRingActive = new THREE.MeshBasicMaterial({ color: 0xffd25a, side: THREE.DoubleSide, transparent: true, opacity: 0.96, depthTest: false });
+  var matHitInvisible = new THREE.MeshBasicMaterial({ visible: false });
 
-  function rebuild3DFlags() {
-    while (flagsGroup3D.children.length) flagsGroup3D.remove(flagsGroup3D.children[0]);
-    flagMeshes = [];
-    if (!state.layers.flags) return;
+  var factionMatCache = {};
+  function getFactionMats(fid) {
+    if (factionMatCache[fid]) return factionMatCache[fid];
+    var meta = getFactionMeta(fid);
+    var col = new THREE.Color(meta.route);
+    var mats = {
+      pennant: new THREE.MeshStandardMaterial({ color: col, roughness: 0.45 }),
+      arrow: new THREE.MeshStandardMaterial({
+        color: col,
+        roughness: 0.36,
+        metalness: 0.08,
+        emissive: col,
+        emissiveIntensity: 0.16,
+        side: THREE.DoubleSide
+      }),
+      arrowSelected: new THREE.MeshStandardMaterial({
+        color: col,
+        roughness: 0.32,
+        metalness: 0.12,
+        emissive: col,
+        emissiveIntensity: 0.34,
+        side: THREE.DoubleSide
+      }),
+      arrowPreview: new THREE.MeshStandardMaterial({
+        color: col,
+        roughness: 0.4,
+        emissive: col,
+        emissiveIntensity: 0.28,
+        transparent: true,
+        opacity: 0.68,
+        side: THREE.DoubleSide
+      })
+    };
+    factionMatCache[fid] = mats;
+    return mats;
+  }
 
-    var groups = {};
-    state.flags.forEach(function (fl) {
-      if (!groups[fl.faction]) groups[fl.faction] = [];
-      groups[fl.faction].push(fl);
+  function disposeGroupDynamicGeos(group) {
+    group.traverse(function (obj) {
+      if (obj.isMesh && obj.userData && obj.userData.dynamicGeo && obj.geometry) {
+        obj.geometry.dispose();
+      }
     });
+    while (group.children.length) group.remove(group.children[0]);
+  }
 
-    // Parabolic 3D arcs connecting same-faction flags
-    if (state.connectSameFaction) {
-      Object.keys(groups).forEach(function (fid) {
-        var arr = groups[fid];
-        if (arr.length < 2) return;
-        var meta = getFactionMeta(fid);
-        var arcMat = new THREE.MeshStandardMaterial({
-          color: new THREE.Color(meta.route),
-          roughness: 0.4,
-          emissive: new THREE.Color(meta.route),
-          emissiveIntensity: 0.18
-        });
+  function getCompassDirectionVi(fromLat, fromLon, toLat, toLon) {
+    var dLat = toLat - fromLat;
+    var dLon = (toLon - fromLon) * Math.cos(((fromLat + toLat) * 0.5) * Math.PI / 180);
+    var ang = Math.atan2(dLon, dLat) * 180 / Math.PI; // 0=N, 90=E
+    if (ang < 0) ang += 360;
+    var dirs = ["Bắc", "Đông Bắc", "Đông", "Đông Nam", "Nam", "Tây Nam", "Tây", "Tây Bắc"];
+    return dirs[Math.round(ang / 45) % 8];
+  }
 
-        for (var i = 0; i < arr.length - 1; i++) {
-          var a = arr[i], b = arr[i + 1];
-          var xzA = lonLatToWorld(a.lat, a.lon);
-          var xzB = lonLatToWorld(b.lat, b.lon);
-          var yA = getTerrainY(a.lat, a.lon) + 0.35;
-          var yB = getTerrainY(b.lat, b.lon) + 0.35;
-          var dist = Math.hypot(xzB[0] - xzA[0], xzB[1] - xzA[1]);
-          var midY = Math.max(yA, yB) + Math.min(7.5, Math.max(1.8, dist * 0.16));
-          var curve = new THREE.QuadraticBezierCurve3(
-            new THREE.Vector3(xzA[0], yA, xzA[1]),
-            new THREE.Vector3((xzA[0] + xzB[0]) / 2, midY, (xzA[1] + xzB[1]) / 2),
-            new THREE.Vector3(xzB[0], yB, xzB[1])
-          );
-          var tube = new THREE.Mesh(new THREE.TubeGeometry(curve, 28, 0.13, 6, false), arcMat);
-          tube.castShadow = true;
-          flagsGroup3D.add(tube);
+  function describeArrow(fl) {
+    if (!fl || !fl.arrow) return "Chưa đặt hướng tiến công";
+    var dir = getCompassDirectionVi(fl.lat, fl.lon, fl.arrow.toLat, fl.arrow.toLon);
+    var km = GEO.haversineKm ? GEO.haversineKm(fl.lat, fl.lon, fl.arrow.toLat, fl.arrow.toLon) : 0;
+    var li = GEO.LI_KM ? (km / GEO.LI_KM) : (km / 0.415);
+    return dir + " · " + Math.round(km) + " km (~" + Math.round(li) + " dặm)";
+  }
 
-          // Cone arrowhead near destination
-          var dir = curve.getTangent(0.95).normalize();
-          var tipPos = curve.getPoint(0.96);
-          var arrow = new THREE.Mesh(new THREE.ConeGeometry(0.32, 0.8, 8), arcMat);
-          arrow.position.copy(tipPos);
-          arrow.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
-          flagsGroup3D.add(arrow);
-        }
-      });
+  function sampleArrowCurveWorld(fromLat, fromLon, toLat, toLon, curveVal, segments) {
+    var cosLat = 0.82;
+    var dx = (toLon - fromLon) * cosLat;
+    var dy = toLat - fromLat;
+    var len = Math.hypot(dx, dy);
+    if (len < 1e-4) return null;
+
+    // Perpendicular unit vector in scaled degree space
+    var px = -dy / len;
+    var py = dx / len;
+    var bend = (curveVal || 0) / 100; // -1..+1
+    var ctrlLon = (fromLon + toLon) * 0.5 + (px * len * bend * 0.42) / cosLat;
+    var ctrlLat = (fromLat + toLat) * 0.5 + (py * len * bend * 0.42);
+
+    var pts = [];
+    var totalLen = 0;
+    for (var i = 0; i <= segments; i++) {
+      var t = i / segments;
+      var mt = 1 - t;
+      var lon = mt * mt * fromLon + 2 * mt * t * ctrlLon + t * t * toLon;
+      var lat = mt * mt * fromLat + 2 * mt * t * ctrlLat + t * t * toLat;
+      var xz = lonLatToWorld(lat, lon);
+      var baseH = Math.max(0, getTerrainY(lat, lon));
+      var y = baseH + 0.34 + 0.16 * Math.sin(Math.PI * t);
+      var v = new THREE.Vector3(xz[0], y, xz[1]);
+      if (i > 0) totalLen += v.distanceTo(pts[i - 1]);
+      pts.push(v);
+    }
+    return { pts: pts, totalLen: totalLen };
+  }
+
+  function buildBeveledRibbonGeometry(spinePts, startIdx, endIdx, startHalfW, endHalfW, height) {
+    var count = endIdx - startIdx + 1;
+    if (count < 2) return null;
+    var positions = [];
+    var indices = [];
+    var up = new THREE.Vector3(0, 1, 0);
+    var bevel = 0.08;
+
+    for (var k = 0; k < count; k++) {
+      var idx = startIdx + k;
+      var p = spinePts[idx];
+      var tangent = new THREE.Vector3();
+      if (k === 0) tangent.subVectors(spinePts[idx + 1], p);
+      else if (k === count - 1) tangent.subVectors(p, spinePts[idx - 1]);
+      else tangent.subVectors(spinePts[idx + 1], spinePts[idx - 1]);
+      tangent.y = 0;
+      if (tangent.lengthSq() < 1e-8) tangent.set(1, 0, 0);
+      tangent.normalize();
+
+      var right = new THREE.Vector3().crossVectors(tangent, up).normalize();
+      var u = k / (count - 1);
+      var topHW = startHalfW + (endHalfW - startHalfW) * u;
+      var botHW = topHW + bevel;
+
+      // 4 cross-section vertices: 0=botL, 1=topL, 2=topR, 3=botR
+      positions.push(
+        p.x - right.x * botHW, p.y, p.z - right.z * botHW,
+        p.x - right.x * topHW, p.y + height, p.z - right.z * topHW,
+        p.x + right.x * topHW, p.y + height, p.z + right.z * topHW,
+        p.x + right.x * botHW, p.y, p.z + right.z * botHW
+      );
     }
 
-    // Physical 3D Flagpoles
-    var seq = {};
+    for (var s = 0; s < count - 1; s++) {
+      var a = s * 4;
+      var b = (s + 1) * 4;
+      // Top face (1, 2) -> normal +Y
+      indices.push(a + 1, b + 2, b + 1, a + 1, a + 2, b + 2);
+      // Left bevel (0, 1) -> outward -right/+Y
+      indices.push(a + 0, b + 1, b + 0, a + 0, a + 1, b + 1);
+      // Right bevel (2, 3) -> outward +right/+Y
+      indices.push(a + 2, b + 3, b + 2, a + 2, a + 3, b + 3);
+      // Bottom face (3, 0) -> normal -Y
+      indices.push(a + 3, b + 0, b + 3, a + 3, a + 0, b + 0);
+    }
+    // Start cap -> normal -tangent
+    indices.push(0, 2, 1, 0, 3, 2);
+    // End cap -> normal +tangent
+    var e = (count - 1) * 4;
+    indices.push(e + 0, e + 2, e + 3, e + 0, e + 1, e + 2);
+
+    var geo = new THREE.BufferGeometry();
+    geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+    geo.setIndex(indices);
+    geo.computeVertexNormals();
+    return geo;
+  }
+
+  function buildArrowheadGeometry(basePos, tipPos, headWidth, thickness) {
+    var fwd = new THREE.Vector3().subVectors(tipPos, basePos);
+    var len = fwd.length();
+    if (len < 0.05) return null;
+    var horizFwd = new THREE.Vector3(fwd.x, 0, fwd.z);
+    if (horizFwd.lengthSq() < 1e-8) horizFwd.set(1, 0, 0);
+    horizFwd.normalize();
+    var right = new THREE.Vector3().crossVectors(horizFwd, new THREE.Vector3(0, 1, 0)).normalize();
+
+    var hw = headWidth * 0.5;
+    var notch = len * 0.16;
+    var backCenter = basePos.clone().addScaledVector(horizFwd, notch);
+    var wingL = basePos.clone().addScaledVector(right, -hw);
+    var wingR = basePos.clone().addScaledVector(right, hw);
+    var tip = tipPos.clone();
+
+    // 4 bottom vertices (0:backCenter, 1:wingL, 2:tip, 3:wingR), 4 top vertices (+4)
+    var pts = [backCenter, wingL, tip, wingR];
+    var pos = [];
+    for (var i = 0; i < 4; i++) pos.push(pts[i].x, pts[i].y, pts[i].z);
+    for (var j = 0; j < 4; j++) pos.push(pts[j].x, pts[j].y + thickness, pts[j].z);
+
+    var idx = [
+      // Top -> normal +Y
+      4, 6, 5, 4, 7, 6,
+      // Bottom -> normal -Y
+      0, 1, 2, 0, 2, 3,
+      // Side 0->1 (outward)
+      0, 5, 1, 0, 4, 5,
+      // Side 1->2 (outward)
+      1, 6, 2, 1, 5, 6,
+      // Side 2->3 (outward)
+      2, 7, 3, 2, 6, 7,
+      // Side 3->0 (outward)
+      3, 4, 0, 3, 7, 4
+    ];
+
+    var geo = new THREE.BufferGeometry();
+    geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+    geo.setIndex(idx);
+    geo.computeVertexNormals();
+    return geo;
+  }
+
+  function createAttackArrowGroup(fl, targetLat, targetLon, curveVal, isPreview, isSelected, isHovered) {
+    var sampled = sampleArrowCurveWorld(fl.lat, fl.lon, targetLat, targetLon, curveVal, 28);
+    if (!sampled || sampled.totalLen < 0.7) return null;
+
+    var spine = sampled.pts;
+    var n = spine.length - 1;
+    var headLen = Math.min(1.85, Math.max(0.85, sampled.totalLen * 0.24));
+    var headRatio = Math.min(0.45, headLen / sampled.totalLen);
+    var headStartIdx = Math.max(1, Math.min(n - 1, Math.round(n * (1 - headRatio))));
+
+    var mats = getFactionMats(fl.faction);
+    var mat = isPreview ? mats.arrowPreview : ((isSelected || isHovered) ? mats.arrowSelected : mats.arrow);
+
+    var group = new THREE.Group();
+
+    // Start ribbon slightly past the flag base (index 1) up to headStartIdx
+    var shaftGeo = buildBeveledRibbonGeometry(spine, 1, headStartIdx, 0.14, 0.28, 0.14);
+    if (shaftGeo) {
+      var shaftMesh = new THREE.Mesh(shaftGeo, mat);
+      shaftMesh.castShadow = !isPreview;
+      shaftMesh.receiveShadow = true;
+      shaftMesh.userData.dynamicGeo = true;
+      group.add(shaftMesh);
+    }
+
+    var headGeo = buildArrowheadGeometry(spine[headStartIdx], spine[n], headLen * 0.88, 0.20);
+    if (headGeo) {
+      var headMesh = new THREE.Mesh(headGeo, mat);
+      headMesh.castShadow = !isPreview;
+      headMesh.receiveShadow = true;
+      headMesh.userData.dynamicGeo = true;
+      group.add(headMesh);
+    }
+
+    // Draggable arrowhead ring & hit proxy (non-preview only)
+    if (!isPreview) {
+      var tipPt = spine[n];
+      var activeRing = isSelected || isHovered;
+      var ring = new THREE.Mesh(
+        activeRing ? geoHandleRingActive : geoHandleRing,
+        activeRing ? matHandleRingActive : matHandleRing
+      );
+      ring.position.set(tipPt.x, tipPt.y + 0.05, tipPt.z);
+      ring.renderOrder = 3;
+      group.add(ring);
+
+      var hitProxy = new THREE.Mesh(geoHitSphere, matHitInvisible);
+      hitProxy.position.set(tipPt.x, tipPt.y + 0.1, tipPt.z);
+      hitProxy.userData = { kind: "arrowHandle", flagId: fl.id };
+      group.add(hitProxy);
+      arrowHandleMeshes.push(hitProxy);
+    }
+
+    return group;
+  }
+
+  function updatePreviewArrow() {
+    disposeGroupDynamicGeos(previewArrowGroup);
+    if (!state.aimingFlagId || !state.aimPreviewLatLon || !state.layers.flags) {
+      requestRender();
+      return;
+    }
+    var fl = state.flags.find(function (f) { return f.id === state.aimingFlagId; });
+    if (!fl) {
+      requestRender();
+      return;
+    }
+    var dLat = state.aimPreviewLatLon[0] - fl.lat;
+    var dLon = state.aimPreviewLatLon[1] - fl.lon;
+    if (Math.hypot(dLat, dLon) < 0.18) {
+      requestRender();
+      return;
+    }
+    var curveVal = fl.arrow ? fl.arrow.curve : 0;
+    var grp = createAttackArrowGroup(fl, state.aimPreviewLatLon[0], state.aimPreviewLatLon[1], curveVal, true, false, false);
+    if (grp) previewArrowGroup.add(grp);
+    requestRender();
+  }
+
+  function rebuild3DFlags() {
+    disposeGroupDynamicGeos(flagsGroup3D);
+    flagMeshes = [];
+    arrowHandleMeshes = [];
+    if (!state.layers.flags) {
+      disposeGroupDynamicGeos(previewArrowGroup);
+      markShadowDirty();
+      return;
+    }
+
     state.flags.forEach(function (fl) {
-      seq[fl.faction] = (seq[fl.faction] || 0) + 1;
-      var meta = getFactionMeta(fl.faction);
+      var mats = getFactionMats(fl.faction);
+      var isSel = state.selectedFlagId === fl.id;
+      var isHovArrow = state.hoveredArrowFlagId === fl.id || state.draggingArrowFlagId === fl.id;
+
+      // Per-flag terrain-hugging attack arrow
+      if (fl.arrow) {
+        var arrowGrp = createAttackArrowGroup(fl, fl.arrow.toLat, fl.arrow.toLon, fl.arrow.curve, false, isSel, isHovArrow);
+        if (arrowGrp) flagsGroup3D.add(arrowGrp);
+      }
+
+      // Physical 3D Flagpole
       var xz = lonLatToWorld(fl.lat, fl.lon);
-      var y = getTerrainY(fl.lat, fl.lon);
+      var y = Math.max(0, getTerrainY(fl.lat, fl.lon));
 
       var g = new THREE.Group();
       g.position.set(xz[0], y, xz[1]);
-      g.userData = { kind: "flag", id: fl.id, flag: fl, num: seq[fl.faction] };
+      g.userData = { kind: "flag", id: fl.id, flag: fl };
 
+      var base = new THREE.Mesh(geoPoleBase, matPole);
+      base.position.y = 0.07;
       var pole = new THREE.Mesh(geoPole, matPole);
       pole.position.y = 1.1; pole.castShadow = true;
-      var penMat = new THREE.MeshStandardMaterial({ color: new THREE.Color(meta.route), roughness: 0.45 });
-      var pen = new THREE.Mesh(geoPennant, penMat);
+      var pen = new THREE.Mesh(geoPennant, mats.pennant);
       pen.position.set(0.65, 1.85, 0); pen.castShadow = true;
-      var finial = new THREE.Mesh(new THREE.SphereGeometry(0.12, 8, 8), matGold);
+      var finial = new THREE.Mesh(geoFinial, matGold);
       finial.position.y = 2.25;
-      g.add(pole, pen, finial);
+      g.add(base, pole, pen, finial);
 
-      if (state.selectedFlagId === fl.id) {
-        var ring = new THREE.Mesh(
-          new THREE.RingGeometry(0.5, 0.72, 24),
-          new THREE.MeshBasicMaterial({ color: 0x8b2e24, side: THREE.DoubleSide })
-        );
-        ring.rotation.x = -Math.PI / 2;
-        ring.position.y = 0.08;
+      if (isSel) {
+        var ring = new THREE.Mesh(geoSelRing, matSelRing);
+        ring.position.y = 0.09;
         g.add(ring);
       }
 
       flagsGroup3D.add(g);
       flagMeshes.push(g);
     });
+
+    markShadowDirty();
   }
 
   // === PROJECTED 2D LABELS OVERLAY WITH COLLISION AVOIDANCE ===
@@ -962,9 +1315,24 @@
     return [(tmpVec.x * 0.5 + 0.5) * w, (-tmpVec.y * 0.5 + 0.5) * h];
   }
 
+  function setElVisible(el, vis) {
+    if (el._vis !== vis) {
+      el._vis = vis;
+      el.style.display = vis ? "" : "none";
+    }
+  }
+
+  function setElPos(el, x, y, anchorOffset) {
+    if (el._x === undefined || Math.abs(el._x - x) >= 0.25 || Math.abs(el._y - y) >= 0.25) {
+      el._x = x;
+      el._y = y;
+      el.style.transform = "translate3d(" + x.toFixed(1) + "px," + y.toFixed(1) + "px,0) " + anchorOffset;
+    }
+  }
+
   function updateProjectedLabels() {
-    var w = mapContainer.clientWidth;
-    var h = mapContainer.clientHeight;
+    var w = viewW;
+    var h = viewH;
     if (!w || !h) return;
 
     var camDist = camera.position.distanceTo(controls.target);
@@ -983,40 +1351,47 @@
     }
 
     // 1. Flag labels (highest priority)
-    Object.keys(labelPoolFlags).forEach(function (id) { labelPoolFlags[id].style.display = "none"; });
+    Object.keys(labelPoolFlags).forEach(function (id) { setElVisible(labelPoolFlags[id], false); });
     if (state.layers.flags) {
-      var seq = {};
       state.flags.forEach(function (fl) {
-        seq[fl.faction] = (seq[fl.faction] || 0) + 1;
         var el = labelPoolFlags[fl.id];
         if (!el) {
           el = document.createElement("div");
           el.className = "lbl-flag";
           el.addEventListener("click", function (ev) {
             ev.stopPropagation();
-            selectFlag(fl.id);
+            if (state.aimingFlagId) {
+              var flCur = state.flags.find(function (f) { return f.id === state.aimingFlagId; });
+              if (flCur && flCur.id !== fl.id) {
+                commitArrowTarget(flCur, fl.lat, fl.lon);
+              } else {
+                stopAimingArrow();
+              }
+            } else {
+              selectFlag(fl.id);
+            }
           });
           labelsOverlay.appendChild(el);
           labelPoolFlags[fl.id] = el;
         }
         var xz = lonLatToWorld(fl.lat, fl.lon);
-        var wy = getTerrainY(fl.lat, fl.lon) + 2.4;
+        var wy = Math.max(0, getTerrainY(fl.lat, fl.lon)) + 2.4;
         var sc = projectToScreen(xz[0], wy, xz[1], w, h);
         if (!sc || sc[0] < -40 || sc[0] > w + 40 || sc[1] < -20 || sc[1] > h + 20) return;
 
         var meta = getFactionMeta(fl.faction);
-        el.style.display = "";
-        el.style.background = meta.route;
-        el.textContent = seq[fl.faction] + " · " + fl.label;
-        el.style.left = sc[0].toFixed(1) + "px";
-        el.style.top = sc[1].toFixed(1) + "px";
-        placedBoxes.push([sc[0], sc[1] - 14, fl.label.length * 7 + 26, 20]);
+        var txt = fl.label;
+        if (el._text !== txt) { el._text = txt; el.textContent = txt; }
+        if (el._bg !== meta.route) { el._bg = meta.route; el.style.background = meta.route; }
+        setElVisible(el, true);
+        setElPos(el, sc[0], sc[1], "translate(-50%,-100%)");
+        placedBoxes.push([sc[0], sc[1] - 14, txt.length * 7 + 18, 20]);
       });
     }
 
     // 2. State Labels (centered on GeoJSON anchor with subtle offset away from capitals)
     var ANCHOR_OVERRIDES = { yan: [117.6, 40.55], yue: [119.35, 29.1] };
-    Object.keys(labelPoolStates).forEach(function (id) { labelPoolStates[id].style.display = "none"; });
+    Object.keys(labelPoolStates).forEach(function (id) { setElVisible(labelPoolStates[id], false); });
     if (state.layers.borders && state.layers.stateLabels && snap) {
       var bigStates = { qin: 1, wei: 1, qi: 1, chu: 1, zhao: 1, han: 1, yan: 1, yue: 1 };
       Object.keys(snap).forEach(function (sid) {
@@ -1042,79 +1417,90 @@
         var sc = projectToScreen(xz[0], wy, xz[1], w, h);
         if (!sc || sc[0] < 0 || sc[0] > w || sc[1] < 0 || sc[1] > h) return;
 
-        el.style.display = "";
-        el.style.color = st.text;
-        el.style.fontSize = (bigStates[sid] ? (sid === "yue" || sid === "han" ? 13 : 15.5) : 11) + "px";
-        el.textContent = st.name.toUpperCase();
-        el.style.left = sc[0].toFixed(1) + "px";
-        el.style.top = sc[1].toFixed(1) + "px";
+        var stTxt = st.name.toUpperCase();
+        var stFs = (bigStates[sid] ? (sid === "yue" || sid === "han" ? 13 : 15.5) : 11) + "px";
+        if (el._text !== stTxt) { el._text = stTxt; el.textContent = stTxt; }
+        if (el._color !== st.text) { el._color = st.text; el.style.color = st.text; }
+        if (el._fs !== stFs) { el._fs = stFs; el.style.fontSize = stFs; }
+        setElVisible(el, true);
+        setElPos(el, sc[0], sc[1], "translate(-50%,-50%)");
       });
     }
 
-    // 3. Stronghold & Strategic Pass Labels with strict tier priority + generous anti-overlap
+    // 3. Stronghold & Strategic Pass Labels with strict tier priority + anti-overlap
     placesGroup3D.visible = state.layers.places;
-    Object.keys(labelPoolPlaces).forEach(function (id) { labelPoolPlaces[id].style.display = "none"; });
+    Object.keys(labelPoolPlaces).forEach(function (id) { setElVisible(labelPoolPlaces[id], false); });
+    var visChanged = false;
     if (state.layers.places) {
-      var orderedMeshes = placeMeshes.slice().sort(function (a, b) {
-        var pa = a.userData.place, pb = b.userData.place;
-        var sa = state.selectedPlaceId === pa.id ? 0 : pa.tier;
-        var sb = state.selectedPlaceId === pb.id ? 0 : pb.tier;
-        return sa - sb;
-      });
+      // Draw selected place first if any, then iterate pre-sorted placeMeshes
+      var selId = state.selectedPlaceId;
+      for (var pass = 0; pass < 2; pass++) {
+        for (var m = 0; m < placeMeshes.length; m++) {
+          var mesh = placeMeshes[m];
+          var pl = mesh.userData.place;
+          var isSel = selId === pl.id;
+          if (pass === 0 && !isSel) continue;
+          if (pass === 1 && isSel) continue;
 
-      for (var m = 0; m < orderedMeshes.length; m++) {
-        var mesh = orderedMeshes[m];
-        var pl = mesh.userData.place;
-        var isSel = state.selectedPlaceId === pl.id;
+          var showMesh = isSel || pl.tier === 1 || (pl.tier === 2 && camDist <= 82) || (pl.tier === 3 && camDist <= 56);
+          if (mesh.visible !== showMesh) {
+            mesh.visible = showMesh;
+            visChanged = true;
+          }
+          if (!showMesh) continue;
 
-        var showMesh = isSel || pl.tier === 1 || (pl.tier === 2 && camDist <= 82) || (pl.tier === 3 && camDist <= 56);
-        mesh.visible = showMesh;
-        if (!showMesh) continue;
+          var yOff = pl.tier === 1 ? 1.25 : (pl.tier === 2 ? 0.92 : 0.72);
+          var sc2 = projectToScreen(mesh.position.x, mesh.position.y + yOff, mesh.position.z, w, h);
+          if (!sc2 || sc2[0] < -40 || sc2[0] > w + 40 || sc2[1] < -20 || sc2[1] > h + 20) continue;
 
-        var yOff = pl.tier === 1 ? 1.25 : (pl.tier === 2 ? 0.92 : 0.72);
-        var sc2 = projectToScreen(mesh.position.x, mesh.position.y + yOff, mesh.position.z, w, h);
-        if (!sc2 || sc2[0] < -40 || sc2[0] > w + 40 || sc2[1] < -20 || sc2[1] > h + 20) continue;
+          var estW = pl.tier === 1
+            ? (pl.name.length * 7.4 + 28)
+            : (pl.tier === 2 ? (pl.name.length * 6.6 + 22) : (pl.name.length * 5.8 + 16));
+          var estH = state.layers.modernNames ? 34 : (pl.tier === 1 ? 26 : (pl.tier === 2 ? 22 : 18));
+          if (!isSel && overlapsBox(sc2[0], sc2[1] - 12, estW, estH)) continue;
+          placedBoxes.push([sc2[0], sc2[1] - 12, estW, estH]);
 
-        var estW = pl.tier === 1
-          ? (pl.name.length * 7.4 + 28)
-          : (pl.tier === 2 ? (pl.name.length * 6.6 + 22) : (pl.name.length * 5.8 + 16));
-        var estH = state.layers.modernNames ? 34 : (pl.tier === 1 ? 26 : (pl.tier === 2 ? 22 : 18));
-        if (!isSel && overlapsBox(sc2[0], sc2[1] - 12, estW, estH)) continue;
-        placedBoxes.push([sc2[0], sc2[1] - 12, estW, estH]);
-
-        var pel = labelPoolPlaces[pl.id];
-        if (!pel) {
-          pel = document.createElement("div");
-          pel.className = "lbl-place " + pl.type + " tier-" + pl.tier;
-          pel.innerHTML = '<span class="lbl-place-name"></span><span class="lbl-place-mod"></span>';
-          (function (placeId) {
-            pel.addEventListener("click", function (ev) {
-              ev.stopPropagation();
-              if (state.flagMode) {
+          var pel = labelPoolPlaces[pl.id];
+          if (!pel) {
+            pel = document.createElement("div");
+            pel.className = "lbl-place " + pl.type + " tier-" + pl.tier;
+            pel.innerHTML = '<span class="lbl-place-name"></span><span class="lbl-place-mod"></span>';
+            pel._nameEl = pel.querySelector(".lbl-place-name");
+            pel._modEl = pel.querySelector(".lbl-place-mod");
+            pel._nameEl.textContent = pl.name;
+            pel._modEl.textContent = "(" + pl.modern + ")";
+            (function (placeId) {
+              pel.addEventListener("click", function (ev) {
+                ev.stopPropagation();
                 var pObj = placeById[placeId];
-                addFlag(pObj.lat, pObj.lon, pObj.name, pObj.id);
-              } else {
-                selectPlace(placeId);
-              }
-            });
-          })(pl.id);
-          labelsOverlay.appendChild(pel);
-          labelPoolPlaces[pl.id] = pel;
+                if (state.aimingFlagId) {
+                  var flCur = state.flags.find(function (f) { return f.id === state.aimingFlagId; });
+                  if (flCur) commitArrowTarget(flCur, pObj.lat, pObj.lon);
+                } else if (state.flagMode) {
+                  addFlag(pObj.lat, pObj.lon, pObj.name, pObj.id);
+                } else {
+                  selectPlace(placeId);
+                }
+              });
+            })(pl.id);
+            labelsOverlay.appendChild(pel);
+            labelPoolPlaces[pl.id] = pel;
+          }
+          if (pel._sel !== isSel) {
+            pel._sel = isSel;
+            pel.classList.toggle("selected", isSel);
+          }
+          var showMod = !!state.layers.modernNames;
+          if (pel._mod !== showMod) {
+            pel._mod = showMod;
+            pel._modEl.style.display = showMod ? "" : "none";
+          }
+          setElVisible(pel, true);
+          setElPos(pel, sc2[0], sc2[1], "translate(-50%,-100%)");
         }
-        pel.classList.toggle("selected", isSel);
-        pel.querySelector(".lbl-place-name").textContent = pl.name;
-        var modEl = pel.querySelector(".lbl-place-mod");
-        if (state.layers.modernNames) {
-          modEl.style.display = "";
-          modEl.textContent = "(" + pl.modern + ")";
-        } else {
-          modEl.style.display = "none";
-        }
-        pel.style.display = "";
-        pel.style.left = sc2[0].toFixed(1) + "px";
-        pel.style.top = sc2[1].toFixed(1) + "px";
       }
     }
+    if (visChanged) markShadowDirty();
   }
 
   // === CAMERA SMOOTH ANIMATIONS ===
@@ -1164,10 +1550,85 @@
     flyCameraTo(t, c, 600);
   }
 
-  // === RAYCASTING FOR HOVER & CLICK ===
+  // === FAST ANALYTIC HEIGHTFIELD RAY-MARCHING (replaces 48k-tri CPU raycast) ===
   var raycaster = new THREE.Raycaster();
   var pointerNdc = new THREE.Vector2();
   var downPos = null;
+  var pendingMoveEvent = null;
+  var moveRafId = 0;
+
+  function raycastTerrainFast(ray) {
+    var ox = ray.origin.x, oy = ray.origin.y, oz = ray.origin.z;
+    var dx = ray.direction.x, dy = ray.direction.y, dz = ray.direction.z;
+    var halfW = WORLD_W * 0.5;
+    var halfD = WORLD_D * 0.5;
+    var minY = -0.6, maxY = 8.2;
+
+    var tMin = -Infinity, tMax = Infinity;
+    function slab(o, d, bMin, bMax) {
+      if (Math.abs(d) < 1e-8) return o >= bMin && o <= bMax;
+      var t1 = (bMin - o) / d;
+      var t2 = (bMax - o) / d;
+      if (t1 > t2) { var tmp = t1; t1 = t2; t2 = tmp; }
+      if (t1 > tMin) tMin = t1;
+      if (t2 < tMax) tMax = t2;
+      return tMin <= tMax;
+    }
+
+    if (!slab(ox, dx, -halfW, halfW)) return null;
+    if (!slab(oy, dy, minY, maxY)) return null;
+    if (!slab(oz, dz, -halfD, halfD)) return null;
+    if (tMax < 0) return null;
+
+    var tStart = Math.max(0, tMin);
+    var steps = 64;
+    var dt = (tMax - tStart) / steps;
+    if (dt <= 0) return null;
+
+    var tPrev = tStart;
+    for (var i = 1; i <= steps; i++) {
+      var t = tStart + dt * i;
+      var px = ox + dx * t;
+      var py = oy + dy * t;
+      var pz = oz + dz * t;
+      var ll = worldToLonLat(px, pz);
+      var h = Math.max(0, getTerrainY(ll[0], ll[1]));
+      if (py <= h) {
+        // 8 binary-search refinements
+        var lo = tPrev, hi = t;
+        for (var b = 0; b < 8; b++) {
+          var mid = (lo + hi) * 0.5;
+          var mx = ox + dx * mid;
+          var my = oy + dy * mid;
+          var mz = oz + dz * mid;
+          var mll = worldToLonLat(mx, mz);
+          var mh = Math.max(0, getTerrainY(mll[0], mll[1]));
+          if (my <= mh) hi = mid;
+          else lo = mid;
+        }
+        var hx = ox + dx * hi;
+        var hy = oy + dy * hi;
+        var hz = oz + dz * hi;
+        var hll = worldToLonLat(hx, hz);
+        return { point: new THREE.Vector3(hx, hy, hz), lat: hll[0], lon: hll[1] };
+      }
+      tPrev = t;
+    }
+
+    // Fallback to ocean y=0 plane intersection if inside bounds
+    if (Math.abs(dy) > 1e-6) {
+      var t0 = -oy / dy;
+      if (t0 >= 0) {
+        var gx = ox + dx * t0;
+        var gz = oz + dz * t0;
+        if (Math.abs(gx) <= halfW && Math.abs(gz) <= halfD) {
+          var gll = worldToLonLat(gx, gz);
+          return { point: new THREE.Vector3(gx, 0, gz), lat: gll[0], lon: gll[1] };
+        }
+      }
+    }
+    return null;
+  }
 
   function updateNdc(clientX, clientY) {
     var rect = canvasEl.getBoundingClientRect();
@@ -1175,13 +1636,149 @@
     pointerNdc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
   }
 
+  function clearHoverState() {
+    var changed = !!(state.hoveredStateId || state.hoveredRiverId || state.hoveredLakeId || state.hoveredWallId);
+    state.hoveredStateId = null;
+    state.hoveredRiverId = null;
+    state.hoveredLakeId = null;
+    state.hoveredWallId = null;
+    if (changed) redrawTerrainTexture(true);
+  }
+
+  function commitArrowTarget(fl, toLat, toLon) {
+    if (!fl) { stopAimingArrow(); return; }
+    if (Math.hypot(toLat - fl.lat, toLon - fl.lon) < 0.18) {
+      stopAimingArrow();
+      return;
+    }
+    fl.arrow = { toLat: toLat, toLon: toLon, curve: fl.arrow ? fl.arrow.curve : 0 };
+    state.aimingFlagId = null;
+    state.aimPreviewLatLon = null;
+    mapContainer.classList.remove("aim-mode");
+    disposeGroupDynamicGeos(previewArrowGroup);
+    updateModeBanner();
+    saveFlags();
+    rebuild3DFlags();
+    renderFlagList();
+    selectFlag(fl.id);
+  }
+
   canvasEl.addEventListener("pointerdown", function (e) {
     downPos = [e.clientX, e.clientY];
+    if (e.button === 0 && state.layers.flags && !state.flagMode && !state.aimingFlagId && arrowHandleMeshes.length) {
+      updateNdc(e.clientX, e.clientY);
+      raycaster.setFromCamera(pointerNdc, camera);
+      var hitHandles = raycaster.intersectObjects(arrowHandleMeshes, false);
+      if (hitHandles.length) {
+        var fid = hitHandles[0].object.userData.flagId;
+        var fl = state.flags.find(function (f) { return f.id === fid; });
+        if (fl && fl.arrow) {
+          state.draggingArrowFlagId = fid;
+          state.selectedFlagId = fid;
+          controls.enabled = false;
+          mapContainer.classList.add("dragging-arrow");
+          hideTooltip();
+          e.preventDefault();
+          e.stopPropagation();
+          rebuild3DFlags();
+          renderFlagList();
+        }
+      }
+    }
   });
 
-  canvasEl.addEventListener("pointermove", function (e) {
+  canvasEl.addEventListener("contextmenu", function (e) {
+    if (state.aimingFlagId) {
+      e.preventDefault();
+      stopAimingArrow();
+    }
+  });
+
+  function finishArrowDrag() {
+    if (!state.draggingArrowFlagId) return;
+    var fid = state.draggingArrowFlagId;
+    state.draggingArrowFlagId = null;
+    controls.enabled = true;
+    mapContainer.classList.remove("dragging-arrow");
+    saveFlags();
+    rebuild3DFlags();
+    renderFlagList();
+    if (state.selectedFlagId === fid) selectFlag(fid);
+  }
+
+  window.addEventListener("pointerup", finishArrowDrag);
+  window.addEventListener("pointercancel", finishArrowDrag);
+
+  function processPointerMove(e) {
+    // Active arrowhead drag updates target directly on terrain
+    if (state.draggingArrowFlagId) {
+      var flDrag = state.flags.find(function (f) { return f.id === state.draggingArrowFlagId; });
+      if (!flDrag || !flDrag.arrow) { finishArrowDrag(); return; }
+      updateNdc(e.clientX, e.clientY);
+      raycaster.setFromCamera(pointerNdc, camera);
+      var dragHit = raycastTerrainFast(raycaster.ray);
+      if (dragHit && Math.hypot(dragHit.lat - flDrag.lat, dragHit.lon - flDrag.lon) >= 0.18) {
+        flDrag.arrow.toLat = dragHit.lat;
+        flDrag.arrow.toLon = dragHit.lon;
+        rebuild3DFlags();
+        var readoutEl = document.getElementById("insp-arrow-readout");
+        if (readoutEl) readoutEl.textContent = describeArrow(flDrag);
+        showTooltip("<strong>" + escapeHtml(flDrag.label) + "</strong><br/>" + escapeHtml(describeArrow(flDrag)), e.clientX, e.clientY);
+      }
+      return;
+    }
+
+    // Skip hover raycasting while orbiting/panning camera
+    if (e.buttons !== 0) {
+      hideTooltip();
+      return;
+    }
+
     updateNdc(e.clientX, e.clientY);
     raycaster.setFromCamera(pointerNdc, camera);
+
+    // Live preview arrow during aiming mode
+    if (state.aimingFlagId) {
+      var aimHit = raycastTerrainFast(raycaster.ray);
+      if (aimHit) {
+        state.aimPreviewLatLon = [aimHit.lat, aimHit.lon];
+        updatePreviewArrow();
+        var flAim = state.flags.find(function (f) { return f.id === state.aimingFlagId; });
+        if (flAim) {
+          var tmpAim = { lat: flAim.lat, lon: flAim.lon, arrow: { toLat: aimHit.lat, toLon: aimHit.lon } };
+          showTooltip("<strong>Đích tiến công: " + escapeHtml(flAim.label) + "</strong><br/>" + escapeHtml(describeArrow(tmpAim)), e.clientX, e.clientY);
+        }
+      } else {
+        state.aimPreviewLatLon = null;
+        updatePreviewArrow();
+        hideTooltip();
+      }
+      return;
+    }
+
+    // Check draggable arrowhead handles for grab cursor
+    if (state.layers.flags && !state.flagMode && arrowHandleMeshes.length) {
+      var hitHandles = raycaster.intersectObjects(arrowHandleMeshes, false);
+      var nextArrowHov = hitHandles.length ? hitHandles[0].object.userData.flagId : null;
+      if (nextArrowHov !== state.hoveredArrowFlagId) {
+        state.hoveredArrowFlagId = nextArrowHov;
+        rebuild3DFlags();
+      }
+      if (nextArrowHov) {
+        var flHov = state.flags.find(function (f) { return f.id === nextArrowHov; });
+        canvasEl.style.cursor = "grab";
+        showTooltip(
+          "<strong>Đầu mũi tên · " + escapeHtml(flHov ? flHov.label : "") + "</strong><br/>" +
+            (flHov ? escapeHtml(describeArrow(flHov)) + " · " : "") + "Kéo để đổi hướng",
+          e.clientX, e.clientY
+        );
+        clearHoverState();
+        return;
+      }
+    } else if (state.hoveredArrowFlagId) {
+      state.hoveredArrowFlagId = null;
+      rebuild3DFlags();
+    }
 
     // Check 3D places first
     if (state.layers.places) {
@@ -1200,29 +1797,21 @@
             e.clientX, e.clientY
           );
           canvasEl.style.cursor = state.flagMode ? "" : "pointer";
-          if (state.hoveredStateId || state.hoveredRiverId || state.hoveredLakeId || state.hoveredWallId) {
-            state.hoveredStateId = null;
-            state.hoveredRiverId = null;
-            state.hoveredLakeId = null;
-            state.hoveredWallId = null;
-            redrawTerrainTexture();
-          }
+          clearHoverState();
           return;
         }
       }
     }
 
-    // Check terrain for wall, river, lake hover first, then state hover
-    var hitTerrain = raycaster.intersectObject(terrainMesh, false);
-    if (hitTerrain.length && !state.flagMode) {
-      var pt = hitTerrain[0].point;
-      var ll = worldToLonLat(pt.x, pt.z);
-      var sid = findStateAt(ll[0], ll[1], getActiveEra());
+    // Fast terrain heightfield hit-test for wall, river, lake, then state hover
+    var hitTerrain = !state.flagMode ? raycastTerrainFast(raycaster.ray) : null;
+    if (hitTerrain) {
+      var sid = findStateAt(hitTerrain.lat, hitTerrain.lon, getActiveEra());
       var camDist = camera.position.distanceTo(controls.target);
       var linearHitRadius = Math.max(0.11, Math.min(0.36, camDist * 0.0028));
-      var wl = state.layers.walls ? findWallAt(ll[0], ll[1], linearHitRadius * 1.15) : null;
-      var rv = (!wl && state.layers.rivers) ? findRiverAt(ll[0], ll[1], linearHitRadius) : null;
-      var lk = (!wl && !rv && state.layers.rivers) ? findLakeAt(ll[0], ll[1]) : null;
+      var wl = state.layers.walls ? findWallAt(hitTerrain.lat, hitTerrain.lon, linearHitRadius * 1.15) : null;
+      var rv = (!wl && state.layers.rivers) ? findRiverAt(hitTerrain.lat, hitTerrain.lon, linearHitRadius) : null;
+      var lk = (!wl && !rv && state.layers.rivers) ? findLakeAt(hitTerrain.lat, hitTerrain.lon) : null;
       var nextWallId = wl ? wl.id : null;
       var nextRiverId = rv ? rv.id : null;
       var nextLakeId = lk ? lk.id : null;
@@ -1233,7 +1822,7 @@
         state.hoveredRiverId = nextRiverId;
         state.hoveredLakeId = nextLakeId;
         state.hoveredStateId = nextStateId;
-        redrawTerrainTexture();
+        redrawTerrainTexture(true);
       }
 
       if (wl) {
@@ -1281,28 +1870,35 @@
         );
         return;
       }
-    } else if (state.hoveredStateId || state.hoveredRiverId || state.hoveredLakeId || state.hoveredWallId) {
-      state.hoveredStateId = null;
-      state.hoveredRiverId = null;
-      state.hoveredLakeId = null;
-      state.hoveredWallId = null;
-      canvasEl.style.cursor = "";
-      redrawTerrainTexture();
     } else {
       canvasEl.style.cursor = "";
+      clearHoverState();
     }
     hideTooltip();
+  }
+
+  canvasEl.addEventListener("pointermove", function (e) {
+    pendingMoveEvent = { clientX: e.clientX, clientY: e.clientY, buttons: e.buttons };
+    if (!moveRafId) {
+      moveRafId = requestAnimationFrame(function () {
+        moveRafId = 0;
+        if (pendingMoveEvent) {
+          var ev = pendingMoveEvent;
+          pendingMoveEvent = null;
+          processPointerMove(ev);
+        }
+      });
+    }
   });
 
   canvasEl.addEventListener("pointerleave", function () {
+    pendingMoveEvent = null;
     hideTooltip();
     canvasEl.style.cursor = "";
-    if (state.hoveredStateId || state.hoveredRiverId || state.hoveredLakeId || state.hoveredWallId) {
-      state.hoveredStateId = null;
-      state.hoveredRiverId = null;
-      state.hoveredLakeId = null;
-      state.hoveredWallId = null;
-      redrawTerrainTexture();
+    clearHoverState();
+    if (state.hoveredArrowFlagId) {
+      state.hoveredArrowFlagId = null;
+      rebuild3DFlags();
     }
   });
 
@@ -1313,7 +1909,35 @@
     updateNdc(e.clientX, e.clientY);
     raycaster.setFromCamera(pointerNdc, camera);
 
+    // Step 2: Aiming attack arrow target
+    if (state.aimingFlagId) {
+      var flAim = state.flags.find(function (f) { return f.id === state.aimingFlagId; });
+      if (!flAim) { stopAimingArrow(); return; }
+      if (state.layers.places) {
+        var visPlacesAim = placeMeshes.filter(function (m) { return m.visible; });
+        var hitPlacesAim = raycaster.intersectObjects(visPlacesAim, true);
+        if (hitPlacesAim.length) {
+          var poAim = hitPlacesAim[0].object;
+          while (poAim && !poAim.userData.place) poAim = poAim.parent;
+          if (poAim && poAim.userData.place) {
+            commitArrowTarget(flAim, poAim.userData.place.lat, poAim.userData.place.lon);
+            return;
+          }
+        }
+      }
+      var aimTerrain = raycastTerrainFast(raycaster.ray);
+      if (aimTerrain) commitArrowTarget(flAim, aimTerrain.lat, aimTerrain.lon);
+      return;
+    }
+
     if (state.layers.flags && !state.flagMode) {
+      if (arrowHandleMeshes.length) {
+        var hitArrowClick = raycaster.intersectObjects(arrowHandleMeshes, false);
+        if (hitArrowClick.length) {
+          selectFlag(hitArrowClick[0].object.userData.flagId);
+          return;
+        }
+      }
       var hitFlags = raycaster.intersectObjects(flagMeshes, true);
       if (hitFlags.length) {
         var fo = hitFlags[0].object;
@@ -1340,20 +1964,18 @@
       }
     }
 
-    var hitTerrain = raycaster.intersectObject(terrainMesh, false);
-    if (hitTerrain.length) {
-      var pt = hitTerrain[0].point;
-      var ll = worldToLonLat(pt.x, pt.z);
+    var hitTerrain = raycastTerrainFast(raycaster.ray);
+    if (hitTerrain) {
       if (state.flagMode) {
-        addFlag(ll[0], ll[1], null, null);
+        addFlag(hitTerrain.lat, hitTerrain.lon, null, null);
       } else {
-        var sid = findStateAt(ll[0], ll[1], getActiveEra());
+        var sid = findStateAt(hitTerrain.lat, hitTerrain.lon, getActiveEra());
         var camDist = camera.position.distanceTo(controls.target);
         var tapScale = isMobileView() ? 1.45 : 1.05;
         var tapRadius = Math.max(0.14, Math.min(0.45, camDist * 0.003 * tapScale));
-        var wl = state.layers.walls ? findWallAt(ll[0], ll[1], tapRadius * 1.15) : null;
-        var rv = (!wl && state.layers.rivers) ? findRiverAt(ll[0], ll[1], tapRadius) : null;
-        var lk = (!wl && !rv && state.layers.rivers) ? findLakeAt(ll[0], ll[1]) : null;
+        var wl = state.layers.walls ? findWallAt(hitTerrain.lat, hitTerrain.lon, tapRadius * 1.15) : null;
+        var rv = (!wl && state.layers.rivers) ? findRiverAt(hitTerrain.lat, hitTerrain.lon, tapRadius) : null;
+        var lk = (!wl && !rv && state.layers.rivers) ? findLakeAt(hitTerrain.lat, hitTerrain.lon) : null;
 
         if (wl) {
           state.selectedPlaceId = null;
@@ -1362,7 +1984,7 @@
           state.hoveredWallId = wl.id;
           state.hoveredRiverId = null;
           state.hoveredLakeId = null;
-          redrawTerrainTexture();
+          redrawTerrainTexture(true);
           openInspector(
             "Trường Thành cổ",
             wl.name,
@@ -1379,7 +2001,7 @@
           state.hoveredWallId = null;
           state.hoveredRiverId = rv.id;
           state.hoveredLakeId = null;
-          redrawTerrainTexture();
+          redrawTerrainTexture(true);
           openInspector(
             "Sông cổ Chiến Quốc",
             rv.name,
@@ -1396,7 +2018,7 @@
           state.hoveredWallId = null;
           state.hoveredRiverId = null;
           state.hoveredLakeId = lk.id;
-          redrawTerrainTexture();
+          redrawTerrainTexture(true);
           openInspector(
             "Hồ đầm Chiến Quốc",
             lk.name,
@@ -1434,9 +2056,11 @@
   // === SIDEBAR & INSPECTOR ===
   function renderEraList() {
     var era = getActiveEra();
-    activeBadge.textContent = era.year + " · " + era.volumes;
-    if (mobileEraPill) mobileEraPill.textContent = era.year + " · " + era.volumes + " ▾";
-    eraNoteBox.innerHTML = "<strong>" + escapeHtml(era.volumes + " (" + era.chapters + "):") + "</strong> " + escapeHtml(era.note);
+    activeBadge.textContent = era.year + " · " + era.phaseShort;
+    if (mobileEraPill) mobileEraPill.textContent = era.year + " · " + era.phaseShort + " ▾";
+    eraNoteBox.innerHTML =
+      "<div><strong>" + escapeHtml(era.year + " (" + era.phase + "):") + "</strong> " + escapeHtml(era.note) + "</div>" +
+      (era.keyEvents ? '<div class="era-events"><span>Mốc chính:</span> ' + escapeHtml(era.keyEvents) + "</div>" : "");
     btnPrevEra.disabled = state.eraIdx === 0;
     btnNextEra.disabled = state.eraIdx === ERAS.length - 1;
 
@@ -1449,7 +2073,7 @@
       btn.innerHTML =
         '<div class="ei-top">' +
           '<span class="ei-badge">' + escapeHtml(e.year) + "</span>" +
-          '<span class="ei-year">' + escapeHtml(e.volumes + " · " + e.chapters) + "</span>" +
+          '<span class="ei-year">' + escapeHtml(e.phase) + "</span>" +
         "</div>" +
         '<div class="ei-title">' + escapeHtml(e.title) + "</div>";
       btn.addEventListener("click", function () { selectEra(idx, false); });
@@ -1493,25 +2117,29 @@
     flagCount.textContent = state.flags.length + " cờ";
     flagList.innerHTML = "";
     if (!state.flags.length) {
-      flagList.innerHTML = '<div class="flag-empty">Chưa có cờ nào. Bấm <b>+ Bắt đầu cắm cờ</b> rồi bấm lên thành trì hoặc mặt sa bàn 3D.</div>';
+      flagList.innerHTML = '<div class="flag-empty">Chưa có cờ nào. Bấm <b>+ Cắm cờ &amp; hướng tiến công</b> rồi bấm thành trì hoặc mặt sa bàn, sau đó chọn điểm đích mũi tên.</div>';
       return;
     }
 
-    var seq = {};
     state.flags.forEach(function (fl) {
-      seq[fl.faction] = (seq[fl.faction] || 0) + 1;
-      var num = seq[fl.faction];
       var m = getFactionMeta(fl.faction);
+      var subText = fl.arrow ? describeArrow(fl) : "Chưa đặt mũi tên";
       var row = document.createElement("div");
       row.className = "flag-row" + (state.selectedFlagId === fl.id ? " selected" : "");
       row.innerHTML =
-        '<span class="flag-num-dot" style="background:' + m.route + '">' + num + "</span>" +
-        '<div class="flag-row-meta"><strong>' + escapeHtml(fl.label) + "</strong><span>Phe " + escapeHtml(m.name) + " · " + fl.lat.toFixed(1) + "°, " + fl.lon.toFixed(1) + "°</span></div>" +
+        '<span class="flag-num-dot" style="background:' + m.route + '">' + escapeHtml(m.hanzi || "軍") + "</span>" +
+        '<div class="flag-row-meta"><strong>' + escapeHtml(fl.label) + "</strong><span>Phe " + escapeHtml(m.name) + " · " + escapeHtml(subText) + "</span></div>" +
+        '<button type="button" class="flag-row-aim" title="Đặt / đổi hướng mũi tên">➤</button>' +
         '<button type="button" class="flag-row-del" title="Xóa cờ">×</button>';
       row.addEventListener("click", function (e) {
-        if (e.target.classList.contains("flag-row-del")) return;
+        if (e.target.classList.contains("flag-row-del") || e.target.classList.contains("flag-row-aim")) return;
         focusLatLon(fl.lat, fl.lon, 34);
         selectFlag(fl.id);
+      });
+      row.querySelector(".flag-row-aim").addEventListener("click", function (e) {
+        e.stopPropagation();
+        startAimingArrow(fl.id, false);
+        if (isMobileView()) setSidebarOpen(false);
       });
       row.querySelector(".flag-row-del").addEventListener("click", function (e) {
         e.stopPropagation();
@@ -1528,15 +2156,19 @@
     var custom = (flagLabelInput.value || "").trim();
     var label = custom || autoName || (meta.name + " " + sameCount);
     var id = "f_" + Date.now() + "_" + Math.floor(Math.random() * 1000);
-    state.flags.push({ id: id, faction: faction, label: label, lat: lat, lon: lon, placeId: placeId || null });
+    var fl = { id: id, faction: faction, label: label, lat: lat, lon: lon, placeId: placeId || null, arrow: null };
+    state.flags.push(fl);
     state.selectedFlagId = id;
     if (custom) flagLabelInput.value = "";
     saveFlags();
     rebuild3DFlags();
     renderFlagList();
+    setFlagMode(false);
+    startAimingArrow(id, true);
   }
 
   function deleteFlag(id) {
+    if (state.aimingFlagId === id) stopAimingArrow();
     state.flags = state.flags.filter(function (f) { return f.id !== id; });
     if (state.selectedFlagId === id) {
       state.selectedFlagId = null;
@@ -1547,21 +2179,52 @@
     renderFlagList();
   }
 
+  function startAimingArrow(flagId) {
+    var fl = state.flags.find(function (f) { return f.id === flagId; });
+    if (!fl) return;
+    if (state.flagMode) setFlagMode(false);
+    state.aimingFlagId = flagId;
+    state.selectedFlagId = flagId;
+    state.aimPreviewLatLon = null;
+    mapContainer.classList.add("aim-mode");
+    updateModeBanner();
+    rebuild3DFlags();
+    renderFlagList();
+  }
+
+  function stopAimingArrow() {
+    if (!state.aimingFlagId) return;
+    var fid = state.aimingFlagId;
+    state.aimingFlagId = null;
+    state.aimPreviewLatLon = null;
+    mapContainer.classList.remove("aim-mode");
+    disposeGroupDynamicGeos(previewArrowGroup);
+    updateModeBanner();
+    hideTooltip();
+    requestRender();
+    if (state.selectedFlagId === fid) selectFlag(fid);
+  }
+
   function updateModeBanner() {
-    if (state.flagMode) {
+    if (state.aimingFlagId) {
+      var fl = state.flags.find(function (f) { return f.id === state.aimingFlagId; });
+      modeBanner.classList.remove("hidden");
+      modeBannerText.textContent = "Chọn điểm đích tiến công cho " + (fl ? fl.label : "cờ") + " (bấm thành trì hoặc mặt sa bàn · Esc/Xong để bỏ qua)";
+    } else if (state.flagMode) {
       var m = getFactionMeta(state.flagFaction);
       modeBanner.classList.remove("hidden");
-      modeBannerText.textContent = "Đang cắm cờ phe " + m.name + " — bấm lên thành trì hoặc mặt sa bàn 3D để cắm cờ.";
+      modeBannerText.textContent = "Đang cắm cờ phe " + m.name + " — bấm lên thành trì hoặc mặt sa bàn để cắm gốc cờ.";
     } else {
       modeBanner.classList.add("hidden");
     }
   }
 
   function setFlagMode(on) {
+    if (on && state.aimingFlagId) stopAimingArrow();
     state.flagMode = on;
     btnFlagMode.classList.toggle("active", on);
     btnSidebarFlag.classList.toggle("placing", on);
-    btnSidebarFlag.textContent = on ? "✓ Đang cắm cờ (bấm để dừng)" : "+ Bắt đầu cắm cờ lên sa bàn";
+    btnSidebarFlag.textContent = on ? "✓ Đang cắm cờ (bấm để dừng)" : "+ Cắm cờ & hướng tiến công";
     mapContainer.classList.toggle("flag-mode", on);
     updateModeBanner();
   }
@@ -1612,7 +2275,7 @@
     }).join("");
 
     var html =
-      '<div class="insp-kv"><span>Mốc thời gian</span><strong>' + escapeHtml(era.year + " · " + era.volumes) + "</strong></div>" +
+      '<div class="insp-kv"><span>Mốc thời gian</span><strong>' + escapeHtml(era.year + " · " + era.phaseShort) + "</strong></div>" +
       "<div>" + escapeHtml(st.summary) + "</div>" +
       '<div><div class="insp-section-title">Giáp ranh với (' + nbrs.length + ' nước)</div><div class="neighbor-pills">' + (nbrHtml || "<span>Không có</span>") + "</div></div>" +
       '<div><div class="insp-section-title">Thành trì &amp; cửa ải đang giữ (' + controlled.length + ')</div><div style="font-size:11.5px;color:var(--ink-soft)">' + escapeHtml(controlled.join(", ") || "Không có cứ điểm lớn.") + "</div></div>";
@@ -1678,16 +2341,59 @@
       return '<option value="' + fid + '"' + (fid === fl.faction ? " selected" : "") + ">" + escapeHtml(m.name) + "</option>";
     }).join("");
 
+    var arrowInfo = describeArrow(fl);
+    var arrowHtml =
+      '<div>' +
+        '<div class="insp-section-title">Mũi tên tiến công</div>' +
+        '<div class="insp-kv"><span>Hướng &amp; cự ly</span><strong id="insp-arrow-readout">' + escapeHtml(arrowInfo) + "</strong></div>" +
+        (fl.arrow
+          ? '<div class="arrow-range-row" style="margin-top:6px;">' +
+              '<input id="insp-arrow-curve" type="range" min="-100" max="100" step="5" value="' + fl.arrow.curve + '" />' +
+              '<div class="arrow-range-ticks"><span>Cong trái</span><span>Thẳng</span><span>Cong phải</span></div>' +
+            "</div>"
+          : "") +
+        '<div class="insp-actions-row" style="margin-top:6px;">' +
+          '<button type="button" class="insp-btn-subtle" id="insp-arrow-aim">' + (fl.arrow ? "Đổi hướng" : "Đặt hướng") + "</button>" +
+          (fl.arrow ? '<button type="button" class="insp-btn-subtle" id="insp-arrow-del" style="color:var(--accent)">Xóa mũi tên</button>' : "") +
+        "</div>" +
+      "</div>";
+
     var html =
       '<div><div class="insp-section-title">Tên cờ / tướng lĩnh</div><input id="insp-flag-name" class="insp-edit-input" value="' + escapeHtml(fl.label) + '" maxlength="32" /></div>' +
       '<div><div class="insp-section-title">Phe</div><select id="insp-flag-faction" class="insp-edit-input">' + opts + "</select></div>" +
-      '<div class="insp-kv"><span>Tọa độ</span><strong>' + fl.lat.toFixed(2) + "°, " + fl.lon.toFixed(2) + "°</strong></div>" +
+      '<div class="insp-kv"><span>Gốc cờ</span><strong>' + fl.lat.toFixed(2) + "°, " + fl.lon.toFixed(2) + "°</strong></div>" +
+      arrowHtml +
       '<div class="insp-actions-row">' +
         '<button type="button" class="primary-btn" id="insp-flag-save">Lưu sửa</button>' +
         '<button type="button" class="nav-btn" id="insp-flag-del" style="color:var(--accent)">Xóa cờ</button>' +
       "</div>";
 
-    openInspector("Cờ 3D tự cắm", fl.label, "Phe " + meta.name, html);
+    openInspector("Cờ & mũi tên tiến công", fl.label, "Phe " + meta.name, html);
+
+    var curveSlider = document.getElementById("insp-arrow-curve");
+    if (curveSlider) {
+      curveSlider.addEventListener("input", function () {
+        if (!fl.arrow) return;
+        fl.arrow.curve = Number(curveSlider.value);
+        rebuild3DFlags();
+      });
+      curveSlider.addEventListener("change", function () {
+        saveFlags();
+      });
+    }
+    document.getElementById("insp-arrow-aim").addEventListener("click", function () {
+      startAimingArrow(fl.id);
+    });
+    var delArrowBtn = document.getElementById("insp-arrow-del");
+    if (delArrowBtn) {
+      delArrowBtn.addEventListener("click", function () {
+        fl.arrow = null;
+        saveFlags();
+        rebuild3DFlags();
+        renderFlagList();
+        selectFlag(fl.id);
+      });
+    }
     document.getElementById("insp-flag-save").addEventListener("click", function () {
       var nm = document.getElementById("insp-flag-name").value.trim();
       var nf = document.getElementById("insp-flag-faction").value;
@@ -1866,15 +2572,14 @@
       setFlagMode(!state.flagMode);
       if (isMobileView() && state.flagMode) setSidebarOpen(false);
     });
-    modeBannerClose.addEventListener("click", function () { setFlagMode(false); });
-
-    chkConnectFlags.addEventListener("change", function (e) {
-      state.connectSameFaction = e.target.checked;
-      rebuild3DFlags();
+    modeBannerClose.addEventListener("click", function () {
+      if (state.aimingFlagId) stopAimingArrow();
+      else setFlagMode(false);
     });
 
     btnClearFlags.addEventListener("click", function () {
       if (!state.flags.length) return;
+      if (state.aimingFlagId) stopAimingArrow();
       state.flags = [];
       state.selectedFlagId = null;
       inspector.classList.add("hidden");
@@ -1952,6 +2657,8 @@
         }
         if (key === "borders" || key === "rivers" || key === "roads" || key === "walls") redrawTerrainTexture();
         if (key === "flags") rebuild3DFlags();
+        if (key === "places") markShadowDirty();
+        requestRender();
       });
     });
 
@@ -1975,28 +2682,46 @@
       if (e.key === "ArrowLeft") selectEra(state.eraIdx - 1, false);
       else if (e.key === "ArrowRight") selectEra(state.eraIdx + 1, false);
       else if (e.key === "Escape") {
-        if (state.flagMode) setFlagMode(false);
+        if (state.aimingFlagId) stopAimingArrow();
+        else if (state.flagMode) setFlagMode(false);
         else closeInspector();
       }
     });
+
+    controls.addEventListener("change", requestRender);
   }
 
   function handleResize() {
     var w = mapContainer.clientWidth;
     var h = mapContainer.clientHeight;
     if (!w || !h) return;
+    viewW = w;
+    viewH = h;
     camera.aspect = w / h;
     camera.updateProjectionMatrix();
     renderer.setSize(w, h, false);
+    requestRender();
   }
 
   function animate() {
     requestAnimationFrame(animate);
     controls.update();
+    var moved =
+      camera.position.distanceToSquared(lastCamPos) > 1e-6 ||
+      controls.target.distanceToSquared(lastCamTarget) > 1e-6;
+    if (!moved && !dirtyRender && !camAnim) return;
+
+    dirtyRender = false;
+    lastCamPos.copy(camera.position);
+    lastCamTarget.copy(controls.target);
+
     var dx = camera.position.x - controls.target.x;
     var dz = camera.position.z - controls.target.z;
     var deg = (Math.atan2(dx, dz) * 180) / Math.PI;
-    compassDial.style.transform = "rotate(" + deg.toFixed(1) + "deg)";
+    if (isNaN(lastCompassDeg) || Math.abs(deg - lastCompassDeg) >= 0.1) {
+      lastCompassDeg = deg;
+      compassDial.style.transform = "rotate(" + deg.toFixed(1) + "deg)";
+    }
     renderer.render(scene, camera);
     updateProjectedLabels();
   }

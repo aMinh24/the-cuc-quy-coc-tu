@@ -372,7 +372,7 @@ button, input, select {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  max-height: 220px;
+  max-height: 260px;
   overflow-y: auto;
   padding-right: 2px;
 }
@@ -488,6 +488,20 @@ button, input, select {
   color: var(--ink-soft);
 }
 
+.era-events {
+  margin-top: 5px;
+  padding-top: 5px;
+  border-top: 1px dashed rgba(139, 115, 79, 0.35);
+  font-size: 10.6px;
+  color: var(--ink-muted);
+  line-height: 1.38;
+}
+
+.era-events span {
+  font-weight: 700;
+  color: var(--accent);
+}
+
 /* Flag Board */
 .flag-config {
   display: flex;
@@ -555,17 +569,14 @@ button, input, select {
   border-color: var(--accent);
 }
 
-.connect-check {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 11.6px;
-  color: var(--ink-soft);
-  cursor: pointer;
-}
-
-.connect-check input {
-  accent-color: var(--accent);
+.flag-tip {
+  font-size: 11px;
+  line-height: 1.38;
+  color: var(--ink-muted);
+  background: rgba(139, 115, 79, 0.08);
+  border-left: 2.5px solid var(--gold);
+  border-radius: 4px;
+  padding: 5px 7px;
 }
 
 .flag-list {
@@ -590,9 +601,9 @@ button, input, select {
 
 .flag-row {
   display: grid;
-  grid-template-columns: auto 1fr auto;
+  grid-template-columns: auto 1fr auto auto;
   align-items: center;
-  gap: 7px;
+  gap: 5px;
   padding: 5px 7px;
   border-radius: 5px;
   border: 1px solid var(--border);
@@ -639,6 +650,7 @@ button, input, select {
   color: var(--ink-muted);
 }
 
+.flag-row-aim,
 .flag-row-del {
   width: 22px;
   height: 22px;
@@ -647,13 +659,62 @@ button, input, select {
   background: transparent;
   cursor: pointer;
   color: var(--ink-muted);
-  font-size: 15px;
+  font-size: 13px;
   line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.flag-row-del {
+  font-size: 15px;
+}
+
+.flag-row-aim:hover {
+  background: rgba(153, 108, 11, 0.16);
+  color: var(--ink);
 }
 
 .flag-row-del:hover {
   background: rgba(139, 46, 36, 0.14);
   color: var(--accent);
+}
+
+.arrow-range-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.arrow-range-row input[type="range"] {
+  width: 100%;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.arrow-range-ticks {
+  display: flex;
+  justify-content: space-between;
+  font-size: 10px;
+  color: var(--ink-muted);
+}
+
+.insp-btn-subtle {
+  border: 1px solid var(--border-strong);
+  background: #f5ede0;
+  color: var(--ink);
+  font-size: 11.4px;
+  font-weight: 600;
+  border-radius: 5px;
+  min-height: 28px;
+  padding: 4px 8px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.12s;
+}
+
+.insp-btn-subtle:hover {
+  background: var(--bg-hover);
 }
 
 .flag-footer {
@@ -711,8 +772,13 @@ button, input, select {
   display: none;
 }
 
-.map-container.flag-mode #three-canvas {
+.map-container.flag-mode #three-canvas,
+.map-container.aim-mode #three-canvas {
   cursor: crosshair;
+}
+
+.map-container.dragging-arrow #three-canvas {
+  cursor: grabbing !important;
 }
 
 /* Live 3D Compass Rose */
@@ -750,7 +816,10 @@ button, input, select {
 
 .lbl-state {
   position: absolute;
-  transform: translate(-50%, -50%);
+  left: 0;
+  top: 0;
+  will-change: transform;
+  transform: translate3d(0, 0, 0) translate(-50%, -50%);
   font-family: var(--serif);
   font-weight: 700;
   letter-spacing: 2.2px;
@@ -765,7 +834,10 @@ button, input, select {
 
 .lbl-place {
   position: absolute;
-  transform: translate(-50%, -100%);
+  left: 0;
+  top: 0;
+  will-change: transform;
+  transform: translate3d(0, 0, 0) translate(-50%, -100%);
   margin-top: -6px;
   display: flex;
   flex-direction: column;
@@ -864,7 +936,10 @@ button, input, select {
 
 .lbl-flag {
   position: absolute;
-  transform: translate(-50%, -100%);
+  left: 0;
+  top: 0;
+  will-change: transform;
+  transform: translate3d(0, 0, 0) translate(-50%, -100%);
   margin-top: -8px;
   padding: 2px 7px;
   border-radius: 999px;
