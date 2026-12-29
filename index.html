@@ -2,7 +2,10 @@
 <html lang="vi">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#f5efe3" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <title>Sa Bàn 3D Liệt Quốc – Thế Cục Quỷ Cốc Tử</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
@@ -139,11 +142,13 @@
           </div>
         </section>
       </aside>
+      <div id="sidebar-backdrop" class="sidebar-backdrop hidden"></div>
 
       <!-- 3D Viewport -->
       <main id="map-container" class="map-container">
         <canvas id="three-canvas"></canvas>
         <div id="labels-overlay" class="labels-overlay"></div>
+        <button id="mobile-era-pill" class="mobile-era-pill" type="button" title="Chọn mốc thời gian">362–351 TCN · Tập 1–4 ▾</button>
 
         <!-- Live 3D Compass Rose (click to reset North-up) -->
         <button id="compass-btn" class="compass-btn" type="button" title="La bàn (bấm để xoay hướng Bắc lên trên)">

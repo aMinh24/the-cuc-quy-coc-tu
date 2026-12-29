@@ -346,6 +346,8 @@
   var canvasEl = document.getElementById("three-canvas");
   var labelsOverlay = document.getElementById("labels-overlay");
   var sidebar = document.getElementById("sidebar");
+  var sidebarBackdrop = document.getElementById("sidebar-backdrop");
+  var mobileEraPill = document.getElementById("mobile-era-pill");
   var activeBadge = document.getElementById("active-badge");
   var eraList = document.getElementById("era-list");
   var eraNoteBox = document.getElementById("era-note-box");
@@ -396,6 +398,18 @@
     return ERAS[state.eraIdx];
   }
 
+  function isMobileView() {
+    return window.innerWidth <= 900;
+  }
+
+  function setSidebarOpen(open) {
+    sidebar.classList.toggle("collapsed", !open);
+    if (sidebarBackdrop) {
+      sidebarBackdrop.classList.toggle("hidden", !open || !isMobileView());
+    }
+    setTimeout(handleResize, 60);
+  }
+
   // === THREE.JS SCENE SETUP ===
   var scene = new THREE.Scene();
   scene.fog = new THREE.FogExp2(0x231b15, 0.0022);
@@ -404,7 +418,7 @@
   camera.position.set(0, 92, 74);
 
   var renderer = new THREE.WebGLRenderer({ canvas: canvasEl, antialias: true, powerPreference: "high-performance" });
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, isMobileView() ? 1.5 : 2));
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   renderer.outputEncoding = THREE.sRGBEncoding;
@@ -416,6 +430,7 @@
   controls.maxDistance = 185;
   controls.maxPolarAngle = Math.PI * 0.44;
   controls.screenSpacePanning = false;
+  controls.touches = { ONE: THREE.TOUCH.ROTATE, TWO: THREE.TOUCH.DOLLY_PAN };
   controls.target.set(0, 0.5, 4.0);
 
   // Lighting for warm antique 3D relief
@@ -425,8 +440,8 @@
   var dirLight = new THREE.DirectionalLight(0xfff0d4, 0.95);
   dirLight.position.set(-48, 72, 36);
   dirLight.castShadow = true;
-  dirLight.shadow.mapSize.width = 2048;
-  dirLight.shadow.mapSize.height = 2048;
+  dirLight.shadow.mapSize.width = isMobileView() ? 1024 : 2048;
+  dirLight.shadow.mapSize.height = isMobileView() ? 1024 : 2048;
   dirLight.shadow.camera.near = 10;
   dirLight.shadow.camera.far = 200;
   dirLight.shadow.camera.left = -70;
@@ -1292,7 +1307,7 @@
   });
 
   canvasEl.addEventListener("click", function (e) {
-    if (downPos && (Math.abs(e.clientX - downPos[0]) > 5 || Math.abs(e.clientY - downPos[1]) > 5)) {
+    if (downPos && (Math.abs(e.clientX - downPos[0]) > 8 || Math.abs(e.clientY - downPos[1]) > 8)) {
       return; // was orbiting or panning
     }
     updateNdc(e.clientX, e.clientY);
@@ -1333,6 +1348,67 @@
         addFlag(ll[0], ll[1], null, null);
       } else {
         var sid = findStateAt(ll[0], ll[1], getActiveEra());
+        var camDist = camera.position.distanceTo(controls.target);
+        var tapScale = isMobileView() ? 1.45 : 1.05;
+        var tapRadius = Math.max(0.14, Math.min(0.45, camDist * 0.003 * tapScale));
+        var wl = state.layers.walls ? findWallAt(ll[0], ll[1], tapRadius * 1.15) : null;
+        var rv = (!wl && state.layers.rivers) ? findRiverAt(ll[0], ll[1], tapRadius) : null;
+        var lk = (!wl && !rv && state.layers.rivers) ? findLakeAt(ll[0], ll[1]) : null;
+
+        if (wl) {
+          state.selectedPlaceId = null;
+          state.selectedStateId = null;
+          state.selectedFlagId = null;
+          state.hoveredWallId = wl.id;
+          state.hoveredRiverId = null;
+          state.hoveredLakeId = null;
+          redrawTerrainTexture();
+          openInspector(
+            "Trường Thành cổ",
+            wl.name,
+            wl.hanzi || "Phòng tuyến Chiến Quốc",
+            '<p class="insp-note">' + escapeHtml(wl.blocks) + "</p>"
+          );
+          return;
+        }
+        if (rv) {
+          var stRv = sid ? STATES[sid] : null;
+          state.selectedPlaceId = null;
+          state.selectedStateId = null;
+          state.selectedFlagId = null;
+          state.hoveredWallId = null;
+          state.hoveredRiverId = rv.id;
+          state.hoveredLakeId = null;
+          redrawTerrainTexture();
+          openInspector(
+            "Sông cổ Chiến Quốc",
+            rv.name,
+            stRv ? "Đoạn chảy qua vùng " + stRv.name : "Thủy hệ Trung Hoa cổ đại",
+            '<p class="insp-note">Tuyến thủy đạo chiến lược thời Chiến Quốc. Bạn có thể phóng to để theo dõi các cứ điểm và bến vượt dọc theo dòng sông.</p>'
+          );
+          return;
+        }
+        if (lk) {
+          var stLk = sid ? STATES[sid] : null;
+          state.selectedPlaceId = null;
+          state.selectedStateId = null;
+          state.selectedFlagId = null;
+          state.hoveredWallId = null;
+          state.hoveredRiverId = null;
+          state.hoveredLakeId = lk.id;
+          redrawTerrainTexture();
+          openInspector(
+            "Hồ đầm Chiến Quốc",
+            lk.name,
+            (lk.hanzi ? lk.hanzi + " · " : "") + (lk.modern || (stLk ? "Vùng " + stLk.name : "")),
+            '<p class="insp-note">Vùng đầm lầy, hồ lớn tự nhiên tạo địa hình hiểm trở chia cắt đường hành quân bộ binh.</p>'
+          );
+          return;
+        }
+
+        state.hoveredWallId = null;
+        state.hoveredRiverId = null;
+        state.hoveredLakeId = null;
         if (sid) selectState(sid);
         else closeInspector();
       }
@@ -1359,6 +1435,7 @@
   function renderEraList() {
     var era = getActiveEra();
     activeBadge.textContent = era.year + " · " + era.volumes;
+    if (mobileEraPill) mobileEraPill.textContent = era.year + " · " + era.volumes + " ▾";
     eraNoteBox.innerHTML = "<strong>" + escapeHtml(era.volumes + " (" + era.chapters + "):") + "</strong> " + escapeHtml(era.note);
     btnPrevEra.disabled = state.eraIdx === 0;
     btnNextEra.disabled = state.eraIdx === ERAS.length - 1;
@@ -1390,6 +1467,9 @@
     if (state.selectedStateId) selectState(state.selectedStateId);
     else if (state.selectedPlaceId) selectPlace(state.selectedPlaceId);
     if (shouldFocus) focusBounds(ERAS[idx].focusBounds);
+    if (isMobileView() && !sidebar.classList.contains("collapsed")) {
+      setSidebarOpen(false);
+    }
   }
 
   function renderFactionPicker() {
@@ -1496,10 +1576,13 @@
 
   function closeInspector() {
     inspector.classList.add("hidden");
-    var had = state.selectedStateId || state.selectedPlaceId || state.selectedFlagId;
+    var had = state.selectedStateId || state.selectedPlaceId || state.selectedFlagId || state.hoveredWallId || state.hoveredRiverId || state.hoveredLakeId;
     state.selectedStateId = null;
     state.selectedPlaceId = null;
     state.selectedFlagId = null;
+    state.hoveredWallId = null;
+    state.hoveredRiverId = null;
+    state.hoveredLakeId = null;
     if (had) {
       redrawTerrainTexture();
       rebuild3DFlags();
@@ -1753,9 +1836,20 @@
   // Bind UI & Resize & Render Loop
   function bindUI() {
     document.getElementById("btn-toggle-sidebar").addEventListener("click", function () {
-      sidebar.classList.toggle("collapsed");
-      setTimeout(handleResize, 60);
+      setSidebarOpen(sidebar.classList.contains("collapsed"));
     });
+
+    if (sidebarBackdrop) {
+      sidebarBackdrop.addEventListener("click", function () {
+        setSidebarOpen(false);
+      });
+    }
+
+    if (mobileEraPill) {
+      mobileEraPill.addEventListener("click", function () {
+        setSidebarOpen(sidebar.classList.contains("collapsed"));
+      });
+    }
 
     document.getElementById("btn-toggle-legend").addEventListener("click", function (e) {
       state.legendCollapsed = !state.legendCollapsed;
@@ -1768,7 +1862,10 @@
     btnFitEra.addEventListener("click", function () { focusBounds(getActiveEra().focusBounds); });
 
     btnFlagMode.addEventListener("click", function () { setFlagMode(!state.flagMode); });
-    btnSidebarFlag.addEventListener("click", function () { setFlagMode(!state.flagMode); });
+    btnSidebarFlag.addEventListener("click", function () {
+      setFlagMode(!state.flagMode);
+      if (isMobileView() && state.flagMode) setSidebarOpen(false);
+    });
     modeBannerClose.addEventListener("click", function () { setFlagMode(false); });
 
     chkConnectFlags.addEventListener("change", function (e) {
@@ -1905,6 +2002,12 @@
   }
 
   function init() {
+    if (isMobileView()) {
+      sidebar.classList.add("collapsed");
+      state.legendCollapsed = true;
+      document.getElementById("legend-body").classList.add("hidden");
+      document.getElementById("btn-toggle-legend").textContent = "+";
+    }
     renderEraList();
     renderFactionPicker();
     renderFlagList();
