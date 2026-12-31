@@ -480,7 +480,7 @@
   controls.maxDistance = 185;
   controls.maxPolarAngle = Math.PI * 0.44;
   controls.screenSpacePanning = false;
-  controls.touches = { ONE: THREE.TOUCH.ROTATE, TWO: THREE.TOUCH.DOLLY_PAN };
+  controls.touches = { ONE: THREE.TOUCH.PAN, TWO: THREE.TOUCH.DOLLY_ROTATE }; // Google Maps style: 1 finger pans, 2 fingers pinch-zoom/rotate; PC mouse unchanged
   controls.target.set(0, 0.5, 4.0);
 
   // Lighting for warm antique 3D relief
