@@ -589,6 +589,15 @@
     return lerpRgb([194, 48, 38], [142, 24, 24], (m - 2800) / 2000);
   }
 
+  var unionGeomsBase = [];
+  Object.keys(POLITIES.snapshots).forEach(function (sk) {
+    var snap = POLITIES.snapshots[sk];
+    if (!snap) return;
+    Object.keys(snap).forEach(function (sid) {
+      if (snap[sid] && snap[sid].geometry) unionGeomsBase.push(snap[sid].geometry);
+    });
+  });
+
   function buildPhysicalBaseCanvas() {
     var imgW = 360, imgH = 270;
     var smallP = document.createElement("canvas");
@@ -608,6 +617,13 @@
       for (var px = 0; px < imgW; px++) {
         var lon = TERRAIN.lonMin + (px / (imgW - 1)) * (TERRAIN.lonMax - TERRAIN.lonMin);
         var m = sampleElevMeters(lat, lon);
+        // Coastal lowland inside a state polygon must not render as sea-blue:
+        // interpolation can dip to <=2m between clamped grid points along the shore.
+        if (m <= 2) {
+          for (var g = 0; g < unionGeomsBase.length; g++) {
+            if (pointInGeom(lon, lat, unionGeomsBase[g])) { m = 8; break; }
+          }
+        }
         var idx = (py * imgW + px) * 4;
         var R, G, B;
         if (m <= 2) {
