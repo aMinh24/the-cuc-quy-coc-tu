@@ -571,6 +571,19 @@
   hypsoCanvas.height = TEX_H;
   var hypsoCtx = hypsoCanvas.getContext("2d");
 
+  // Land mask (elevation > 2m or inside a state polygon) used to clip state
+  // fills to the real coastline, so coastal states reach the shore instead of
+  // leaving an unpainted parchment strip where the historical polygon
+  // coastline sits inland of the terrain coastline (e.g. Yue).
+  var landMaskCanvas = document.createElement("canvas");
+  landMaskCanvas.width = TEX_W;
+  landMaskCanvas.height = TEX_H;
+  var landMaskCtx = landMaskCanvas.getContext("2d");
+  var stateLayerCanvas = document.createElement("canvas");
+  stateLayerCanvas.width = TEX_W;
+  stateLayerCanvas.height = TEX_H;
+  var stateLayerCtx = stateLayerCanvas.getContext("2d");
+
   function lerpRgb(c1, c2, t) {
     var k = Math.max(0, Math.min(1, t));
     return [
@@ -611,6 +624,11 @@
     var sctxH = smallH.getContext("2d");
     var imgHgt = sctxH.createImageData(imgW, imgH);
     var dH = imgHgt.data;
+    var smallM = document.createElement("canvas");
+    smallM.width = imgW; smallM.height = imgH;
+    var sctxM = smallM.getContext("2d");
+    var imgM = sctxM.createImageData(imgW, imgH);
+    var dM = imgM.data;
 
     for (var py = 0; py < imgH; py++) {
       var lat = TERRAIN.latMax - (py / (imgH - 1)) * (TERRAIN.latMax - TERRAIN.latMin);
@@ -645,6 +663,8 @@
 
         var hc = hypsometricColor(m);
         dH[idx] = hc[0]; dH[idx + 1] = hc[1]; dH[idx + 2] = hc[2]; dH[idx + 3] = 255;
+        dM[idx] = 255; dM[idx + 1] = 255; dM[idx + 2] = 255;
+        dM[idx + 3] = m > 2 ? 255 : 0;
       }
     }
     sctxP.putImageData(imgP, 0, 0);
@@ -654,6 +674,9 @@
     sctxH.putImageData(imgHgt, 0, 0);
     hypsoCtx.imageSmoothingEnabled = true;
     hypsoCtx.drawImage(smallH, 0, 0, TEX_W, TEX_H);
+    sctxM.putImageData(imgM, 0, 0);
+    landMaskCtx.imageSmoothingEnabled = true;
+    landMaskCtx.drawImage(smallM, 0, 0, TEX_W, TEX_H);
   }
   buildPhysicalBaseCanvas();
 
@@ -703,6 +726,14 @@
       ? (isSel ? 0.42 : (isHov ? 0.24 : 0.16))
       : (isSel ? 0.72 : (isHov ? 0.30 : 0.48));
     ctx.fill("evenodd");
+
+    // Bleed the fill outward so coastal polygons reach the terrain coastline;
+    // the land mask clips the bleed back out of the sea.
+    ctx.lineJoin = "round";
+    ctx.lineCap = "round";
+    ctx.strokeStyle = st.fill;
+    ctx.lineWidth = 26;
+    ctx.stroke();
 
     // Soft inner border tint
     ctx.lineJoin = "round";
@@ -797,12 +828,18 @@
 
     // 1. Historical Polity Territory Fills & Crisp Borders
     if (state.layers.borders && snap) {
+      stateLayerCtx.clearRect(0, 0, TEX_W, TEX_H);
       STATE_DRAW_ORDER.forEach(function (sid) {
         var feat = snap[sid];
         var st = STATES[sid];
         if (!feat || !st) return;
-        drawStateShape(staticCtx, sid, feat, st, isHypso, state.selectedStateId === sid, false);
+        drawStateShape(stateLayerCtx, sid, feat, st, isHypso, state.selectedStateId === sid, false);
       });
+      stateLayerCtx.save();
+      stateLayerCtx.globalCompositeOperation = "destination-in";
+      stateLayerCtx.drawImage(landMaskCanvas, 0, 0);
+      stateLayerCtx.restore();
+      staticCtx.drawImage(stateLayerCanvas, 0, 0);
     }
 
     // 2. Historical Lakes & Marshes + Smooth Water Rivers
